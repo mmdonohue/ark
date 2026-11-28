@@ -12,6 +12,8 @@ This integration provides a small text-only journal API for a **single owner-sel
   - not archived
 - POST /v1/journal/postcards — requires Authorization: Bearer <writeToken>, JSON with a nonempty text string (at most 8,000 chars), and optional title (at most 140 chars). Creates a **private, draft journal artifact**, ignoring any caller-supplied status, context, visibility, store, or artifact type. Returns its ID and draft status.
 
+**Hard invariant: `background_noise` is never public**, even if the journal is published. The adapter must never serialize it in any public feed, search result, metadata expansion, preview, or export. Do not add a switch to expose it. If an author wishes to share a surrounding detail, they must explicitly incorporate that detail into the separately approved public story; the source background noise remains private.
+
 The GET response is an intentionally tiny public projection (ID, title, text, published_at). It does not return source traces, actor identifiers, raw metadata, or other journal records. Postcards are plain text, not HTML/Markdown rendered by this adapter. Hosts must HTML-escape client rendering to avoid injecting untrusted content.
 
 ## Wiring into an authorized host
@@ -72,6 +74,7 @@ The journal key remains part of the existing context during the update. The arti
 
 - No third-party anonymous write: the POST route accepts arbitrary *text content*, not arbitrary unauthenticated authors. A public guestbook would need anti-spam moderation, separate submitter identity and a tighter security design.
 - The GET currently returns up to 100 matching entries and does not paginate. Add cursor pagination and cache policy before a high-volume deployment.
+- Any later optional `background_noise` POST field must be stored privately and excluded from all public DTOs with allowlist tests; publication must not change that rule.
 - No automatic assistant-to-ARK publishing: an assistant must have an authorized connector or API credential; a conversation alone does not confer network access.
 - The token grants only intake of **drafts** in one journal collection, but the backing host identity must still be carefully scoped and protected. A further application-specific capability dedicated to journal submissions is preferable to a broad owner context before third-party use.
 - Automated tests cover HTTP filtering and request handling with a fake governed dispatcher; full end-to-end ARK/SQLite and remote-host deployment remain to be validated by the implementation owner.
