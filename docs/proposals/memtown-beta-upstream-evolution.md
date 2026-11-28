@@ -1,7 +1,7 @@
 # Proposal: MemTown, Beta Pool, and Governed Upstream Evolution
 
 **Status:** Concept and implementation tracking only — no runtime, cloud, registry, or UI changes in this PR.  
-**Home:** ARK repository until implementation demonstrates a need for separate MemTown deployment/repository.  
+**Repository boundary:** This is a cross-project planning document in ARK. MemTown is an **independent repository from day one**, consuming ARK as a runtime library; ZuZu/MOXI is a separate site and deployment.  
 **Not a prerequisite:** This proposal must not block finishing the portable ADE, isolated worktrees, sandboxed execution, validation, and agent handoff.
 
 ## One-sentence vision
@@ -212,7 +212,7 @@ Depends on sandbox/worktree execution capability **being actually implemented an
 - Which contribution categories can be accepted as data-only templates versus executable modules requiring stronger review?
 - How will accounts, pseudonymous authors, voting abuse, moderation, and privacy work?
 - What can a publisher revoke after a third party has intentionally downloaded a version, without pretending existing copies can be remotely erased?
-- When is a separate MemTown repository justified?
+- What is the smallest stable ARK Core public API that a separate MemTown repository can consume?
 - Which parts of status syncing are possible offline and which are deferred until connectivity returns?
 
 ## Non-goals
@@ -228,4 +228,193 @@ Depends on sandbox/worktree execution capability **being actually implemented an
 
 **ARK is the sovereign local environment. MemTown is its optional shared town square. Beta is the pool of community-proposed improvements. Upstream contributions are governed, reviewable acts of consent.**
 
-The near-term milestone remains: **one ARK agent safely changes ARK in an isolated worktree, another agent resumes, validation passes, and an explicitly approved PR is produced.** MemTown builds on that proof rather than delaying it.
+The sandboxed-worktree ADE milestone remains independent. MemTown can begin with a small external-consumer smoke test before that milestone, and may later use sandbox capabilities once proven.
+
+
+---
+
+# Implementation guide — single execution brief for ARK Core and MemTown
+
+**Audience:** Claude or any implementation agent taking this planning PR into separate, reviewable implementation PRs. **This section is the single source of implementation instructions for this initiative.** The earlier proposal explains the product goals and invariants. Read both before making changes.
+
+## 0. Final architectural decision (supersedes earlier options)
+
+Maintain **three independent repositories**:
+
+\`\`\`text
+mmdonohue/ark       reusable governed runtime library + its own CLI/host tools
+mmdonohue/memtown   independent application/monorepo consuming ARK library
+mmdonohue/zuzu      existing MOXI LABS website, independent of ARK/MemTown
+\`\`\`
+
+The deployment intention is:
+
+\`\`\`text
+moxilabs.ai                -> ZuZu's existing deployment
+memtown.moxilabs.ai        -> MemTown's independent Vercel project
+seravanna.com              -> Seravanna; unaffected
+\`\`\`
+
+Do not add ARK source to ZuZu or Seravanna to host MemTown. Do not use ZuZu as MemTown's runtime host. A domain/subdomain points to a separately deployed MemTown application.
+
+**Dependency direction:** MemTown -> ARK Core; ZuZu may link to MemTown but does not import its runtime; ARK never depends on MemTown, ZuZu, or Seravanna. There is no monorepo spanning the three projects. **MemTown itself may be a small npm-workspaces monorepo.**
+
+**ARK Core definition:** A portable, application-agnostic runtime library that transforms immutable canonical intent into authorized, contract-governed execution, producing durable artifacts, independently verifiable outcomes, and provenance. It owns generic mechanics, not MemTown catalog/voting/community semantics.
+
+**MemTown minimum product definition:** An **API-first, agent-native public catalog of deliberately published ARK artifacts**. Discovery, retrieval, immutable version identity, provenance/lineage, and explicit publication are the essential primitives. Beta, votes, cloud federation, and UI are additions to that catalog, not the foundation.
+
+**Interfaces:** One MemTown domain capability layer, exposed through CLI, MCP, and later HTTP. The CLI and MCP must not contain duplicate business logic. Local CLI/MCP come before the cloud service. AI-facing means well-typed, machine-readable contracts and MCP tools, **not** an LLM dependency for deterministic catalog operations.
+
+## 1. Implementation agent operating rules
+
+1. Inspect actual repository state, code, active changes, branches, constitution, charter, README, existing packages and tests. This guide is proposed design, not evidence that a feature already exists.
+2. Preserve every uncommitted change, live worktree, sandbox, task artifact, and the current agent's work. Do not reset/rebase/delete others' worktrees as cleanup.
+3. Implement **one small PR at a time**, in the appropriate repository. Validate and open a reviewable PR; stop before starting the next phase. No big-bang multi-repo change.
+4. Reuse ARK's real artifact/contract/template/dispatch/ledger/adapter mechanisms. Do not add bypass endpoints, a second provenance engine, a second general-purpose artifact store, or MemTown-specific branches in ARK Core.
+5. New domain actions must be registered through governed dispatch and declared capabilities; identity, scope and authority must be resolved by the runtime, not accepted solely from caller-supplied IDs.
+6. For every PR, document what was **observed**, what was **changed**, passing/failing tests, risks, rollout/rollback, and exact next slice. Do not claim checks ran if they did not.
+7. No cloud credentials, infrastructure provisioning, npm publication, release promotion, destructive migrations, GitHub merges, or production deployment without explicit owner approval.
+8. If an external-repo or package-publication permission is unavailable, provide the exact blocked operation and prepared plan. Do not silently implement it in the wrong repo.
+9. Treat ARK's ongoing Apple container + Git worktree work as separate. On ARK \`main\`, a configured \`apple-container\` policy may still only represent intent; inspect actual branch and runtime before stating it executes agents.
+10. Preserve license/attribution and private-data boundaries. Agent logs or private vessel data must never be bundled in public catalog packages by default.
+
+## 2. One reference architecture
+
+\`\`\`text
+MEMTOWN REPOSITORY
+  apps/
+    web/       optional browse/search UI; last, deployed separately on Vercel
+    api/       stateless HTTP adapter; cloud storage configured by host
+  packages/
+    catalog/   MemTown domain contracts, actions, package schemas and logic
+    cli/       thin command parser / local gateway
+    mcp/       thin MCP stdio server / agent-facing gateway
+  tests/       integration, authorization and contract tests
+  package.json   npm workspaces
+
+  MemTown catalog package
+        |
+        v
+ARK CORE EXTERNAL DEPENDENCY
+  bootstrap / Manifest
+  dispatch + CanonicalPacket / capabilities
+  artifacts + templates + contracts
+  lineage/provenance + ledgers
+  injectable storage/identity/service adapters
+        |
+        v
+Local SQLite for offline work; cloud-appropriate adapter for hosted API
+\`\`\`
+
+The structure is a starting recommendation, not a reason to add empty directories or premature services. If existing ARK Core offers a narrower genuine public API, use it and adjust the package layout.
+
+## 3. PR sequence, each independently useful
+
+### Implementation PR A — ARK external-consumer contract
+
+**Repository:** \`mmdonohue/ark\`. **First implementation PR; begin here only.**
+
+- Inspect package exports/entrypoint, \`bootstrap()\`, \`dispatch()\`, Manifest configuration, action/module registration, adapter injection, persistence and local CLI coupling.
+- Define/document the **minimum stable import boundary**. Existing CLI and local-vessel use must continue working.
+- Make library import side-effect-safe: importing it must not start servers/loops/CLI processes, create global writable state, or require local \`arks/default\` bootstrap unless explicitly requested.
+- Ensure an external domain module can register a minimal action/contract and execute it using normal governed dispatch, returning an artifact/result and auditable ledger.
+- Use a standalone fixture or external consumer test, isolated from ARK internals, that verifies bootstrap -> register domain -> dispatch -> inspect artifact/ledger. Test clean install and \`npm test\`.
+- Document package consumption for local development and a future versioned release. **Do not publish to npm merely to make the test work**. A file/path or workspace-style fixture is acceptable for this PR if it tests the actual published export surface rather than importing private internal paths.
+- If external registration cannot be done safely without expanding ARK Core, propose the smallest universal extension point and explain its constitutional fit. No MemTown-specific code in ARK.
+
+**Definition of done:** A genuinely separate consumer successfully calls the public ARK library API and all existing ARK behavior continues to pass its relevant regressions.
+
+### Implementation PR B — Independent MemTown bootstrap + local CLI
+
+**Repository:** \`mmdonohue/memtown\` (create separate repo only with owner's permission if not already present).
+
+- Initialize a minimal Node/npm-workspaces project with a versioned ARK dependency strategy; do not copy ARK files into MemTown.
+- Implement MemTown domain module/adapter registration through ARK's supported public interface.
+- Support a local catalog with ARK-backed artifact persistence and ledger; seed at least one synthetic test artifact (not personal data).
+- Start with the commands \`memtown init\`, \`memtown catalog list\`, \`memtown show <id>\`; adjust spelling only with a documented reason.
+- Publish a CLI package/bin entry and test local invocation without network/cloud credentials.
+- Include a README explaining that MemTown is an **application**, and how to bootstrap it without ZuZu or Seravanna.
+
+**Definition of done:** On a clean local machine, \`memtown init\` and \`memtown catalog list\` operate on the locally configured ARK-backed catalog, entirely offline.
+
+### Implementation PR C — Governed publish/search/retrieve/lineage
+
+**Repository:** MemTown.
+
+- Introduce only the domain contract needed for a published entry: immutable source artifact/version/content hash, publisher and permission evidence, kind, semantics, compatibility, retrieval reference and lineage; store other metadata only when needed.
+- Implement publish as a **separate authorized action**. Existing local artifacts remain private unless explicitly selected and permission is granted.
+- Expose \`memtown publish <id>\`, \`memtown search <query>\`, \`memtown get <id> [--revision ...]\`, \`memtown lineage <id>\`. Search starts with deterministic metadata/keyword filtering; semantic AI search may be a later provider capability.
+- Handle duplicate publication idempotently; changes to an artifact produce new immutable published versions rather than mutating earlier version hashes.
+- Verify that withdrawal from catalog discovery does not falsely promise deletion of independently retrieved copies.
+- Test private-entry exclusion, integrity checks, malformed inputs, version pinning and authorization failure.
+
+**Definition of done:** An owner explicitly publishes a test artifact; an unauthenticated/public discovery view can retrieve exactly the published representation and verify its version/provenance, but cannot access any unpublished local artifacts.
+
+### Implementation PR D — Local MemTown MCP interface
+
+**Repository:** MemTown.
+
+- Add MCP server using stdio (local-first) with tools exposing exactly the catalog operations already implemented.
+- Tool input/output should be typed, stable, and machine-readable (artifact ID, version, lineage, compatibility, provenance, explicit errors).
+- MCP may read the catalog with appropriately limited permissions. Publishing still requires the owner's separately authenticated/authorized action or explicit approval flow; merely connecting an AI client confers no elevated capabilities.
+- Use the same MemTown catalog implementation and ARK dispatch as CLI; no direct SQL or privileged code path inside the MCP adapter.
+- Test CLI/MCP parity, denied mutations, absent credentials, and malformed submissions.
+
+**Definition of done:** Claude/Copilot-compatible local MCP clients can search/retrieve published catalog metadata using the same business logic as the CLI, with governed capability checks.
+
+### Implementation PR E — Independent MemTown API + minimal web
+
+**Repository:** MemTown. **Deploy only after local workflows pass.**
+
+- Implement stateless API gateway wrapping the same MemTown operations, with public read and explicitly authenticated, authorized writes.
+- Use a Vercel-compatible host deployment and persistent cloud adapter. Do not assume the local SQLite path or a resident MCP stdio process works in stateless serverless functions.
+- Design endpoints such as \`GET /v1/artifacts\`, \`GET /v1/artifacts/:id\`, \`GET /v1/artifacts/:id/lineage\`, and an authorized \`POST /v1/artifacts/publish\`; these are provisional and must match actual contract design.
+- Build the smallest public browse/search page, not a complete community site.
+- Configure a **separate** MemTown Vercel project and, after DNS and account verification, map \`memtown.moxilabs.ai\`. ZuZu continues serving \`moxilabs.ai\` unchanged.
+- Verify tenant/publisher isolation, public/private access, cache invalidation, API bounds and rate limits; add deployment rollback documentation.
+
+**Definition of done:** An intentionally published artifact appears via public API/web; an unlisted/private artifact remains inaccessible. The existing ZuZu and Seravanna deployments are unchanged.
+
+### Implementation PR F — Beta pool and upstream contribution
+
+**Repository:** MemTown, with ARK Core changes only for independently justified universal extension points.
+
+- Model Beta as a view/category of the public catalog: suggested artifacts and versions, reviews/test evidence, compatibility and voluntary adoption signals.
+- Implement download/testing feedback and votes separately from validation/trust. Never auto-install, auto-run, or auto-promote because an item is popular.
+- Preserve current ownership and upstream/version lineage when a user downloads and derives a new artifact.
+- Initial contribution target: GitHub PR with explicit owner authorization, a selective reviewable diff, test evidence and attribution. Beta is not required for a direct upstream PR.
+- Add three-way comparison (pinned source vs local version vs upstream latest), conflict reporting and manual reconciliation without silently replacing a local artifact.
+- Federation/multi-town governance, community reputation and extensive moderation workflows are follow-on plans, not acceptance criteria here.
+
+**Definition of done:** A local change can be packaged for governed upstream review; users can discover/download/vote on a Beta artifact without receiving code execution permission. PR creation and merge remain separate explicit authorization points.
+
+## 4. Required tests across the series
+
+- ARK runtime can be imported with no MemTown, network, web server, or implicit side effects.
+- MemTown can run offline and does not require ZuZu or Seravanna.
+- CLI, MCP, and HTTP representations of the same operation invoke the same MemTown domain action through ARK governed dispatch.
+- Unauthorized publish and cross-owner private reads are denied by server-side capability/scope checks.
+- Publication creates a versioned artifact with verified source hash, source/derived lineage, declared publisher, and a ledger trail.
+- A downloaded artifact carries no execution rights; a voted-on artifact gains no special authority.
+- Local modifications are not overwritten by fetching upstream updates.
+- Duplicate publication/PR preparation retries do not create conflicting records.
+- No real private worktree, credential, agent conversation or proprietary file leaks through catalog publication.
+- Existing ARK CLI, workspace, task and local-vessel regressions pass.
+
+## 5. PR reporting and stopping rule
+
+Each implementation PR body must contain:
+
+\`\`\`text
+Purpose / scope
+Evidence of existing implementation examined
+Files changed and public contracts added
+Manual verification and automated test results
+Security/authorization and provenance consequences
+Known limitations and rollback notes
+Next recommended PR (not started)
+\`\`\`
+
+**Start with implementation PR A only.** Do not create a MemTown cloud service, new GitHub repo, npm release, or Vercel project as a side effect of reviewing this planning document. Creation and publishing are explicitly owner-authorized operations. The PRs after A are the roadmap, not instructions to run all phases autonomously.
+
+**Final architectural litmus test:** Can a separate MemTown repository import ARK Core as a library, register a catalog domain, run its CLI/MCP interfaces and eventually serve a public API without changing ARK Core or depending on ZuZu? If yes, the separation works.
