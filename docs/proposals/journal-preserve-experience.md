@@ -4,6 +4,8 @@
 
 **Design statement:** **A journal preserves the experience, not merely the account of it.**
 
+**Hard privacy invariant: `background_noise` is NEVER public.** It is private journal context for the owner and explicitly authorized private collaborators, even when the narrative/postcard is published. No publish flag, export option, public API parameter, template setting or owner-facing public toggle may expose this field directly. To share a detail, the author must deliberately write or copy it into a separately reviewed public narrative; the original `background_noise` remains private.
+
 ## 1. Why this exists
 
 In a conversation about technical work, a person may recall a childhood story, a physical sensation, a setting, or an apparently unrelated memory. A polished postcard captures what happened, but not necessarily the circumstances in which it was remembered.
@@ -79,8 +81,8 @@ When an author edits the story, preserve appropriate source attribution and revi
 - It is optional. Do not hallucinate it when missing.
 - It can be added later without changing the journal's primary `body`.
 - It can refer to multiple unrelated contemporaneous subjects; these are not errors.
-- Context may be private even if the story/postcard is public.
-- It is not implicitly included in search results or in the public postcard feed.
+- **Background noise is always private, including when the story/postcard is public.** It cannot be made public by a field-level visibility setting.
+- It is **never** included in public search, feeds, exports, previews, snippets, metadata, logs returned to public callers, or postcard API responses. Public DTOs use explicit allowlists.
 - A later `journal.promote_context` or equivalent could derive a new artifact from part of the background noise, with explicit attribution and original link; defer this until there is a concrete use case.
 
 ## 5. Suggested governed actions
@@ -130,7 +132,7 @@ This journal work should **not** be entangled with HTTP transport. Integrate aft
 ### PR C — Postcard derivation / publication integration
 
 - Distinguish original journal capture from derived edited postcard.
-- Integrate with PR #64's optional endpoint using private `background_noise` on intake and **explicitly excluded** background noise on public GET.
+- Integrate with PR #64's optional endpoint using private `background_noise` on intake and **unconditionally excluded** background noise from every public representation and public API, irrespective of publication status or caller-supplied fields.
 - Require deliberate owner approval for public status/visibility; AI or public readers cannot approve.
 - Verify redaction of private context, source excerpts, internal IDs, and sensitive data.
 
@@ -147,8 +149,9 @@ This journal work should **not** be entangled with HTTP transport. Integrate aft
 - Preserves both the time of experience (if known) and the time of recollection/capture.
 - Background noise is preserved verbatim where supplied; optional and never fabricated.
 - An authorized owner can edit background noise without destroying the story or source trail.
-- A public postcard contains only explicitly released text and safe publication metadata.
+- A public postcard contains only explicitly released text and safe publication metadata. The `background_noise` property must NEVER appear in public outputs, including optional expansions, public search, embedded content or export formats.
 - A private journal cannot be retrieved through the public postcard feed even when another field resembles a published record.
+- A published journal with `context.background_noise` NEVER discloses that value publicly, even when the client requests an expanded representation or otherwise attempts to select fields.
 - Agent attribution never overwrites human ownership.
 - All writes use governed ARK dispatch and produce normal audit/provenance evidence.
 - Existing ARK tasks, isolated worktrees, Mission Control and CLI remain unaffected.
