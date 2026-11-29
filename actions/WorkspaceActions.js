@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const os = require('os');
 const path = require('path');
 const fs = require('fs');
 const Artifact = require('../domain/Artifact');
@@ -161,6 +162,27 @@ async function status(ctx, payload) {
   return { data: { workspace: a.data, observed: worktree.inspect(c) } };
 }
 
+// A sandbox.exec claim can be cleared only once its command is provably
+// over: on this host, either the claiming pid is gone, or it is this process
+// and no command is live here (its release failed). Anything else is left
+// for the owner to inspect (the container carries an ark.workspace label).
+function execGone(claim, id) {
+  if (!claim || claim.host !== os.hostname() || !Number.isInteger(claim.pid) || claim.pid <= 0) {
+    throw fail('WORKSPACE_BUSY', 'A sandbox command claim has unknown or remote ownership; inspect it manually');
+  }
+  if (claim.pid === process.pid) {
+    if (require('./SandboxActions').isLive(id)) throw fail('WORKSPACE_BUSY', 'A sandbox command is still running in this workspace');
+    return;
+  }
+  try {
+    process.kill(claim.pid, 0);
+  } catch (probe) {
+    if (probe.code === 'ESRCH') return;
+    throw probe;
+  }
+  throw fail('WORKSPACE_BUSY', 'A sandbox command is still running in this workspace');
+}
+
 async function recover(ctx, payload, packet) {
   owner(ctx);
   const a = await load(ctx, payload.workspace_id);
@@ -170,6 +192,7 @@ async function recover(ctx, payload, packet) {
     const fresh = await load(ctx, a.id);
     const current = fresh.get('context');
     checkedLocation(current, fresh.id);
+    if (current.state === 'running') execGone(current.exec, fresh.id);
     const observed = worktree.inspect(current);
     let state;
     if (observed.exists) {
@@ -183,7 +206,7 @@ async function recover(ctx, payload, packet) {
       state = 'preserved';
     }
     await link(ctx, current.task_id, fresh.id);
-    await save(fresh, { state, recovered_at: new Date().toISOString() });
+    await save(fresh, { state, exec: null, recovered_at: new Date().toISOString() });
     await event(ctx, fresh, 'recovered', { from: current.state, to: state, observed });
     packet.log.push(`workspace.recover → ${fresh.id}: ${state}`);
     return { data: { workspace: fresh.data, observed } };
@@ -219,4 +242,4 @@ async function cleanup(ctx, payload, packet) {
   });
 }
 
-module.exports = { provision, list, status, recover, cleanup };
+module.exports = { provision, list, status, recover, cleanup, _internals: { load, approved, checkedLocation, save, event } };

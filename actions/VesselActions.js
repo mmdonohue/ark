@@ -21,9 +21,11 @@ function _assertOwnerNow(ctx, action) {
   }
 }
 
-// What's still going in this process: started cycle work and agent runs.
+// What's still going in this process: started cycle work, agent runs and
+// sandbox commands.
 function _running(store_id) {
-  return { cycle: require('./SystemActions').running(store_id), harness: require('./HarnessActions').running(store_id) };
+  return { cycle: require('./SystemActions').running(store_id), harness: require('./HarnessActions').running(store_id),
+    sandbox: require('./SandboxActions').running(store_id) };
 }
 
 // payload: {} → { mode, since, by, note, running }
@@ -42,7 +44,8 @@ async function quiet(ctx, payload, packet) {
   if (cur.mode === 'lamb') throw _fail(409, 'ALREADY_QUIET', `Lamb Mode has been on since ${cur.since}`);
   const fields = { mode: 'lamb', since: new Date().toISOString(), by: _actor(ctx), note: _note(payload.note), ...(cur.skip_before ? { skip_before: cur.skip_before } : {}) };
   const a = await vesselMode.set(ctx.store_id, ctx, fields, cur);
-  const cancelled = payload.cancel_running ? require('./HarnessActions').cancelAll(ctx.store_id) : 0;
+  const cancelled = payload.cancel_running
+    ? require('./HarnessActions').cancelAll(ctx.store_id) + require('./SandboxActions').cancelAll(ctx.store_id) : 0;
   await _recordEvent(ctx, { artifact_id: a.id, event_type: 'vessel.quiet', event_name: 'Lamb Mode on', payload: { ...fields, cancelled } });
   packet.log.push(`vessel.quiet → on${cancelled ? `, ${cancelled} agent run(s) cancelled` : ''}`);
   return { data: { ...fields, cancelled, running: _running(ctx.store_id) } };

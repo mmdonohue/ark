@@ -195,6 +195,7 @@ const RANK_REQUIRED = {
   'workspace.provision': 100,
   'workspace.recover': 100,
   'workspace.cleanup': 100,
+  'sandbox.exec': 100, // runs a command in an approved workspace's network-none container — owner, or that task's own agent run
 };
 
 // GUEST (rank 0, anonymous — see TraceActions.verify) gets an explicit
@@ -313,6 +314,7 @@ function _defaultCapabilities(domain, verb, rank = null) {
     if (verb === 'recover') caps.push('workspace.recover');
     if (verb === 'cleanup') caps.push('workspace.cleanup');
   }
+  if (domain === 'sandbox' && verb === 'exec') caps.push('sandbox.exec');
 
   if (domain === 'harness') {
     caps.push('harness.read');
