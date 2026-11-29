@@ -48,19 +48,33 @@ if (args[0] === 'image' && args[1] === 'list') {
     descriptor: { digest: r.split('@')[1] } }, variants: [] }))));
   process.exit(0);
 }
+const pidFile = n => path.join(S, n + '.pid');
+const alive = n => { try { process.kill(Number(fs.readFileSync(pidFile(n), 'utf8')), 0); return true; } catch { return false; } };
+const notFound = n => { process.stderr.write('Error: notFound: "container with ID ' + n + ' not found"'); process.exit(1); };
 if (args[0] === 'kill') {
-  try { process.kill(Number(fs.readFileSync(path.join(S, args[1] + '.pid'), 'utf8')), 'SIGKILL'); } catch {}
+  if (!alive(args[1])) notFound(args[1]);
+  process.kill(Number(fs.readFileSync(pidFile(args[1]), 'utf8')), 'SIGKILL');
   process.exit(0);
 }
-if (args[0] === 'delete') process.exit(0);
+if (args[0] === 'delete') process.exit(alive(args[2]) ? 1 : 0);
+if (args[0] === 'inspect') {
+  if (fs.existsSync(path.join(S, 'inspect-broken'))) { process.stderr.write('Error: XPC connection error'); process.exit(1); }
+  if (!alive(args[1])) { process.stderr.write('Error: container not found: ' + args[1]); process.exit(1); }
+  process.exit(0);
+}
 if (args[0] === 'run') {
   const name = args[args.indexOf('--name') + 1];
   const host = args[args.indexOf('--volume') + 1].split(':')[0];
   const at = args.findIndex(a => a.includes('@sha256:'));
   const [cmd, ...rest] = args.slice(at + 1);
-  const child = spawn(cmd, rest, { cwd: host, stdio: 'inherit' });
-  fs.writeFileSync(path.join(S, name + '.pid'), String(child.pid));
-  child.on('close', (code, sig) => process.exit(sig ? 137 : code));
+  // boot-delay.txt: ms before the "container" exists, as while unpacking.
+  const delay = fs.existsSync(path.join(S, 'boot-delay.txt')) ? Number(fs.readFileSync(path.join(S, 'boot-delay.txt'), 'utf8')) : 0;
+  setTimeout(() => {
+    const child = spawn(cmd, rest, { cwd: host, stdio: 'inherit' });
+    fs.writeFileSync(pidFile(name), String(child.pid));
+    fs.appendFileSync(path.join(S, 'started.log'), name + ' ' + child.pid + '\\n');
+    child.on('close', (code, sig) => process.exit(sig ? 137 : code));
+  }, delay);
   return;
 }
 process.exit(2);
@@ -78,7 +92,7 @@ before(async () => {
   sha = git(REPO, 'rev-parse', 'HEAD');
   _reset();
   await bootstrap({ db: { driver: 'sqlite', path: DB },
-    workspace: { root: ROOT, repository_roots: [REPOS] }, sandbox: { bin: BIN } });
+    workspace: { root: ROOT, repository_roots: [REPOS] }, sandbox: { bin: BIN, reap_interval_ms: 50, reap_tries: 5 } });
   project = (await run('ark.create', { title: 'Sandbox project' })).data.ark;
   repo = (await run('repository.add', { project_id: project.id, alias: 'site', path: REPO })).data.repository;
 });
@@ -227,6 +241,65 @@ test('recover clears a claim whose process is gone', async () => {
   b.assign({ context: { ...b.get('context'), state: 'running', exec: { host: 'elsewhere', pid: 1, started_at: 'x', argv: ['x'] } } });
   await b.save();
   await assert.rejects(run('workspace.recover', { workspace_id: w.id }), e => e.code === 'WORKSPACE_BUSY');
+});
+
+test('a kill that lands before the container exists still stops it', async () => {
+  const { w } = await workspace('early kill');
+  fs.writeFileSync(path.join(STATE, 'boot-delay.txt'), '600');
+  try {
+    const out = (await exec(w, ['sleep', '30'], { timeout_ms: 100 })).data;
+    assert.equal(out.timed_out, true);
+    assert.equal(out.container_removed, true);
+    const [, pid] = fs.readFileSync(path.join(STATE, 'started.log'), 'utf8').trim().split('\n').pop().split(' ');
+    assert.throws(() => process.kill(Number(pid), 0), { code: 'ESRCH' }, 'the late-starting container was killed');
+    assert.equal((await state(w.id)).state, 'ready');
+  } finally {
+    fs.rmSync(path.join(STATE, 'boot-delay.txt'), { force: true });
+  }
+});
+
+test('an unconfirmed removal is reported with the container name', async () => {
+  const { w } = await workspace('unconfirmed');
+  fs.writeFileSync(path.join(STATE, 'inspect-broken'), '');
+  try {
+    const out = (await exec(w, ['sleep', '30'], { timeout_ms: 100 })).data;
+    assert.equal(out.container_removed, false);
+    assert.match(out.container, /^ark-/);
+    const { data: events } = await Artifact.db.from('artifact_events').select('event_type, payload').eq('artifact_id', w.id);
+    const p = events.map(e => (typeof e.payload === 'string' ? JSON.parse(e.payload) : e.payload)).find(x => x.container_removed === false);
+    assert.equal(p.container, out.container);
+  } finally {
+    fs.rmSync(path.join(STATE, 'inspect-broken'), { force: true });
+  }
+});
+
+test('a failed claim release keeps the result and the audit event, and recover clears it', async () => {
+  const { w } = await workspace('release fails');
+  const Sandbox = require('../actions/SandboxActions');
+  Sandbox._internals.setReleaseTries(1);
+  const lock = path.join(w.context.common, 'ark-workspace.lock');
+  try {
+    const pending = exec(w, ['sh', '-c', 'sleep 0.3; echo done']);
+    for (let i = 0; i < 100 && (await state(w.id)).state !== 'running'; i++) await sleep(20);
+    fs.mkdirSync(lock);
+    fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ host: os.hostname(), pid: process.pid }));
+    const out = (await pending).data;
+    assert.equal(out.exit_code, 0);
+    assert.equal(out.stdout, 'done\n');
+    assert.equal(out.claim_released, false);
+    const { data: events } = await Artifact.db.from('artifact_events').select('event_type, payload').eq('artifact_id', w.id);
+    const p = events.filter(e => e.event_type === 'workspace.exec').map(e => (typeof e.payload === 'string' ? JSON.parse(e.payload) : e.payload)).pop();
+    assert.equal(p.claim_released, false);
+    assert.equal(p.exit_code, 0);
+    assert.equal((await state(w.id)).state, 'running');
+  } finally {
+    fs.rmSync(lock, { recursive: true, force: true });
+    Sandbox._internals.setReleaseTries(50);
+  }
+  // Same pid, but no command is live in this process, so recover may clear it.
+  const r = (await run('workspace.recover', { workspace_id: w.id })).data.workspace.context;
+  assert.equal(r.state, 'ready');
+  assert.equal(r.exec, null);
 });
 
 test('the adapter refuses mount paths that would change the volume spec', async () => {

@@ -162,12 +162,17 @@ async function status(ctx, payload) {
   return { data: { workspace: a.data, observed: worktree.inspect(c) } };
 }
 
-// A sandbox.exec claim can be cleared only once its process is provably
-// gone: same host, pid no longer running. Anything else is left for the
-// owner to inspect (the container carries an ark.workspace label).
-function execGone(claim) {
+// A sandbox.exec claim can be cleared only once its command is provably
+// over: on this host, either the claiming pid is gone, or it is this process
+// and no command is live here (its release failed). Anything else is left
+// for the owner to inspect (the container carries an ark.workspace label).
+function execGone(claim, id) {
   if (!claim || claim.host !== os.hostname() || !Number.isInteger(claim.pid) || claim.pid <= 0) {
     throw fail('WORKSPACE_BUSY', 'A sandbox command claim has unknown or remote ownership; inspect it manually');
+  }
+  if (claim.pid === process.pid) {
+    if (require('./SandboxActions').isLive(id)) throw fail('WORKSPACE_BUSY', 'A sandbox command is still running in this workspace');
+    return;
   }
   try {
     process.kill(claim.pid, 0);
@@ -187,7 +192,7 @@ async function recover(ctx, payload, packet) {
     const fresh = await load(ctx, a.id);
     const current = fresh.get('context');
     checkedLocation(current, fresh.id);
-    if (current.state === 'running') execGone(current.exec);
+    if (current.state === 'running') execGone(current.exec, fresh.id);
     const observed = worktree.inspect(current);
     let state;
     if (observed.exists) {

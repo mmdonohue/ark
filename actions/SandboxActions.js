@@ -34,7 +34,9 @@ const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 // AbortControllers of execs this process started, by store — for Lamb Mode's
 // cancel_running.
 const live = new Map();
+const liveIds = new Set();
 const _store = id => String(id ?? '');
+let RELEASE_TRIES = 50;
 
 function _caller(ctx, taskId) {
   if (!ctx.store_id) throw fail('OWNER_ONLY', 'sandbox.exec requires an identified vessel', 403);
@@ -59,9 +61,9 @@ function _argv(argv) {
 // Back to 'ready', only if the record still carries this exec's claim. The
 // repository lock may be busy with another workspace's provision/cleanup for
 // a moment, so retry briefly; past that, the claim stays and
-// workspace.recover clears it once this process is gone.
+// workspace.recover clears it.
 async function _release(ctx, id, common, claim) {
-  for (let i = 0; ; i++) {
+  for (let i = 1; ; i++) {
     try {
       return await worktree.withRepoLock(common, async () => {
         const fresh = await W.load(ctx, id);
@@ -71,7 +73,7 @@ async function _release(ctx, id, common, claim) {
         }
       });
     } catch (err) {
-      if (err.code !== 'WORKSPACE_LOCKED' || i >= 50) throw err;
+      if (err.code !== 'WORKSPACE_LOCKED' || i >= RELEASE_TRIES) throw err;
       await new Promise(r => setTimeout(r, 100));
     }
   }
@@ -113,31 +115,47 @@ async function exec(ctx, payload, packet) {
   const key = _store(ctx.store_id);
   if (!live.has(key)) live.set(key, new Set());
   live.get(key).add(ac);
-  let result, error;
+  liveIds.add(a.id);
+  let result, error, releaseError = null;
   try {
     result = await sandbox.exec({ image: policy.image, workspace: c.path, workspace_id: a.id, argv, timeout_ms: timeout, signal: ac.signal });
   } catch (err) {
     error = err;
   } finally {
     live.get(key).delete(ac);
-    await _release(ctx, a.id, c.common, claim);
+    liveIds.delete(a.id);
+    // The command already ran: a failed release must not swallow its result
+    // or its audit event. The claim stays; workspace.recover clears it (this
+    // process no longer counts it as live).
+    try { await _release(ctx, a.id, c.common, claim); } catch (err) { releaseError = err; }
   }
 
+  const released = releaseError ? { claim_released: false, release_error: releaseError.message } : { claim_released: true };
+  const removal = result && 'container_removed' in result ? { container_removed: result.container_removed, ...(result.container ? { container: result.container } : {}) } : {};
   const detail = error
-    ? { argv, code: error.code || 'ERROR', message: error.message }
+    ? { argv, code: error.code || 'ERROR', message: error.message, ...released }
     : { argv, exit_code: result.exit_code, signal: result.signal, timed_out: result.timed_out, cancelled: result.cancelled,
         duration_ms: result.duration_ms, image: policy.image,
         stdout: { bytes: result.stdout.bytes, truncated: result.stdout.truncated, sha256: sha(result.stdout.text) },
         stderr: { bytes: result.stderr.bytes, truncated: result.stderr.truncated, sha256: sha(result.stderr.text) },
+        ...removal, ...released,
         ...(ctx.delegation ? { delegation: ctx.delegation } : {}) };
   await W.event(ctx, a, error ? 'exec_failed' : 'exec', detail);
+  if (releaseError) packet.log.push(`sandbox.exec → ${a.id}: claim not released (${releaseError.message}); run workspace.recover`);
+  if (removal.container_removed === false) packet.log.push(`sandbox.exec → ${a.id}: container ${removal.container} not confirmed removed`);
   if (error) {
     if (error instanceof SandboxError) throw fail(error.code, error.message, error.code === 'SANDBOX_IMAGE_MISSING' ? 424 : 503);
     throw error;
   }
   packet.log.push(`sandbox.exec → ${a.id}: ${argv[0]} exit ${result.exit_code}${result.timed_out ? ' (timed out)' : ''}`);
   return { data: { workspace_id: a.id, ...result, stdout: result.stdout.text, stderr: result.stderr.text,
-    stdout_truncated: result.stdout.truncated, stderr_truncated: result.stderr.truncated } };
+    stdout_truncated: result.stdout.truncated, stderr_truncated: result.stderr.truncated, ...released } };
+}
+
+// Whether this process is running a command in the workspace right now.
+// workspace.recover uses it for a claim that carries this process's pid.
+function isLive(workspaceId) {
+  return liveIds.has(workspaceId);
 }
 
 function running(store_id) {
@@ -151,4 +169,4 @@ function cancelAll(store_id) {
   return set.size;
 }
 
-module.exports = { exec, running, cancelAll };
+module.exports = { exec, running, cancelAll, isLive, _internals: { setReleaseTries: n => { RELEASE_TRIES = n; } } };

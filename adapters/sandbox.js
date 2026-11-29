@@ -26,7 +26,10 @@ const { spawn } = require('child_process');
 // Per stream. Small enough that both streams fit through the harness
 // callback's 200 KiB result cap intact.
 const OUTPUT_CAP = 64 * 1024;
-const KILL_GRACE_MS = 5000;
+const REAP_INTERVAL_MS = 500;
+const REAP_TRIES = 20;
+const HARD_KILL_MS = 60000;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 const ENV_ALLOWLIST = ['PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR'];
 const GUEST_ROOT = '/workspace';
 
@@ -67,6 +70,9 @@ class SandboxAdapter {
     this.cpus = config.cpus || 2;
     this.memory = config.memory || '2G';
     this.outputCap = config.output_cap || OUTPUT_CAP;
+    this.reapIntervalMs = config.reap_interval_ms || REAP_INTERVAL_MS;
+    this.reapTries = config.reap_tries || REAP_TRIES;
+    this.hardKillMs = config.hard_kill_ms || HARD_KILL_MS;
   }
 
   _cli(args, { timeout = 30000, maxOut = 65536 } = {}) {
@@ -79,6 +85,23 @@ class SandboxAdapter {
       child.on('error', e => { clearTimeout(timer); reject(new SandboxError('SANDBOX_UNAVAILABLE', `container CLI not runnable: ${e.message}`)); });
       child.on('close', code => { clearTimeout(timer); resolve({ code, out, err }); });
     });
+  }
+
+  async _reapOnce(name) {
+    await this._cli(['kill', name]).catch(() => null);
+    await this._cli(['delete', '--force', name]).catch(() => null);
+  }
+
+  // Gone only when the CLI says "not found"; any other answer (service
+  // down, timeout) is unconfirmed, and the caller reports the name.
+  async _confirmGone(name) {
+    for (let i = 0; i < this.reapTries; i++) {
+      await this._reapOnce(name);
+      const r = await this._cli(['inspect', name]).catch(() => null);
+      if (r && r.code !== 0 && /not ?found/i.test(r.err)) return true;
+      await sleep(this.reapIntervalMs);
+    }
+    return false;
   }
 
   // Present = some local image's index or platform manifest has the pinned
@@ -115,9 +138,10 @@ class SandboxAdapter {
   }
 
   // { image, workspace, workspace_id, argv, timeout_ms, signal? } → { exit_code,
-  // signal, timed_out, cancelled, duration_ms, stdout, stderr }.
-  // Timeout and cancel stop the container by name — killing only the CLI
-  // client would leave the VM running.
+  // signal, timed_out, cancelled, duration_ms, stdout, stderr,
+  // container_removed? (after a stop), container? (its name, if not confirmed
+  // gone) }. Timeout and cancel stop the container by name, because killing
+  // only the CLI client would leave the VM running.
   async exec({ image, workspace, workspace_id, argv, timeout_ms, signal }) {
     if (signal?.aborted) throw new SandboxError('CANCELLED', 'cancelled before start');
     // --volume is host:guest; a colon or comma in the host path would change
@@ -134,13 +158,21 @@ class SandboxAdapter {
     const err = _collector(this.outputCap);
     const child = spawn(this.bin, this.runArgs({ name, image, workspace, argv, workspace_id }),
       { env: _env(), stdio: ['ignore', 'pipe', 'pipe'] });
-    let timedOut = false, cancelled = false, stopping = null;
+    let timedOut = false, cancelled = false, stopping = null, closed = false;
+    // A kill can land before the container exists (the CLI is still
+    // unpacking or booting), and then it does nothing. So keep killing by
+    // name until the client exits, and only SIGKILL the client as a last
+    // resort, because that alone would leave a VM running.
     const stop = () => {
-      if (stopping) return stopping;
-      stopping = this._cli(['kill', name]).catch(() => null)
-        .then(() => this._cli(['delete', '--force', name]).catch(() => null));
-      setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS).unref();
-      return stopping;
+      if (stopping) return;
+      const hard = setTimeout(() => child.kill('SIGKILL'), this.hardKillMs);
+      stopping = (async () => {
+        while (!closed) {
+          await this._reapOnce(name);
+          if (!closed) await sleep(this.reapIntervalMs);
+        }
+        clearTimeout(hard);
+      })();
     };
     const onAbort = () => { cancelled = true; stop(); };
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -148,13 +180,19 @@ class SandboxAdapter {
     child.stdout.on('data', d => out.push(d));
     child.stderr.on('data', d => err.push(d));
     try {
-      const { code, signal } = await new Promise((resolve, reject) => {
+      const { code, exitSignal } = await new Promise((resolve, reject) => {
         child.on('error', e => reject(new SandboxError('SANDBOX_UNAVAILABLE', `container CLI not runnable: ${e.message}`)));
-        child.on('close', (c, s) => resolve({ code: c, signal: s }));
+        child.on('close', (c, s) => { closed = true; resolve({ code: c, exitSignal: s }); });
       });
-      if (stopping) await stopping;
-      return { exit_code: code, signal: signal || null, timed_out: timedOut, cancelled,
+      const result = { exit_code: code, signal: exitSignal || null, timed_out: timedOut, cancelled,
         duration_ms: Date.now() - started, stdout: out.done(), stderr: err.done() };
+      if (stopping) {
+        await stopping;
+        // The client is gone; make sure the container is too.
+        result.container_removed = await this._confirmGone(name);
+        if (!result.container_removed) result.container = name;
+      }
+      return result;
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
