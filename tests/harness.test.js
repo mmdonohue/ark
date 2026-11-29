@@ -618,6 +618,8 @@ test('workspace_write: edit tools only in that mode, repo.write only planned for
   assert.equal(rw[rw.indexOf('--tools') + 1], 'Read,Grep,Glob,Edit,Write');
   assert.equal(rw[rw.indexOf('--allowedTools') + 1], 'Edit,Write,mcp__ark__ark_dispatch');
   assert.ok(rw.includes('--restricted') && rw.includes('--strict-mcp-config'));
+  assert.deepEqual(rw.slice(rw.indexOf('--disallowedTools'), rw.indexOf('--disallowedTools') + 3), ['--disallowedTools', 'Edit(.git)', 'Write(.git)']);
+  assert.ok(!ro.includes('--disallowedTools'));
   assert.ok(!rw.some(t => /Bash|WebFetch/.test(t)));
 
   const h = adapter([{ name: 'claude', kind: 'claude-code', bin: claudeOk() }]);

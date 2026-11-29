@@ -442,14 +442,18 @@ function _workspaceIntegrity(wc, pointer) {
   const worktree = require('../utils/worktree');
   const tampered = [];
   let observed = null, changed = [], diffHash = null;
-  try {
-    observed = worktree.inspect(wc);
-    if (!observed.exists) tampered.push('worktree_missing');
-    else if (observed.head !== wc.base_sha) tampered.push('head_moved');
-  } catch (err) {
-    tampered.push(`worktree_mismatch: ${err.message}`);
-  }
+  // The pointer first: if it changed, no git may run in the worktree at all
+  // (inspect also refuses a pointer that doesn't lead back to this repo).
   if (worktree.pointerHash(wc.path) !== pointer) tampered.push('git_pointer_changed');
+  if (!tampered.length) {
+    try {
+      observed = worktree.inspect(wc);
+      if (!observed.exists) tampered.push('worktree_missing');
+      else if (observed.head !== wc.base_sha) tampered.push('head_moved');
+    } catch (err) {
+      tampered.push(`worktree_mismatch: ${err.message}`);
+    }
+  }
   try {
     const links = worktree.escapingLinks(wc.path);
     if (links.length) tampered.push(`escaping_links: ${links.slice(0, 5).map(l => l.path).join(', ')}`);

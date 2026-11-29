@@ -274,6 +274,10 @@ Safeguards:
 - While the run lasts, the workspace carries an `agent_run` claim, so a
   second run and `workspace.cleanup` are refused. `workspace.recover` clears
   the claim only once the run is gone.
+- Host git never runs in a worktree whose `.git` pointer doesn't lead to
+  that repository's own `worktrees/` entry and back again. A pointer
+  rewritten by the agent or a sandboxed command could otherwise make host
+  git run commands from a planted config.
 - A symlink pointing outside the workspace refuses the run. Any such link a
   sandboxed command creates is removed as soon as the command finishes, so
   the host-side agent can't follow it to host files.

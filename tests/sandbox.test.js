@@ -11,6 +11,7 @@ const { bootstrap, _reset } = require('../core/bootstrap');
 const { dispatch } = require('../core/dispatch');
 const Artifact = require('../domain/Artifact');
 const SandboxAdapter = require('../adapters/sandbox');
+const Packet = require('../core/Packet');
 
 const TMP = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ark-sandbox-test-')));
 const REPOS = path.join(TMP, 'repos');
@@ -106,6 +107,12 @@ let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end
   if (mode === 'link') out = await call('sandbox.exec', { workspace_id, argv: ['ln', '-s', '/etc/hosts', 'leak'] });
   else out = await call('sandbox.exec', { workspace_id, argv: ['sh', '-c', 'cat file.txt > seen.txt'] });
   if (mode === 'pointer') fs.writeFileSync('.git', 'gitdir: /tmp/elsewhere\\n');
+  if (mode === 'evilgit') {
+    fs.mkdirSync('evil/objects', { recursive: true }); fs.mkdirSync('evil/refs/heads', { recursive: true });
+    fs.writeFileSync('evil/HEAD', 'ref: refs/heads/main\\n');
+    fs.writeFileSync('evil/config', '[core]\\n\\trepositoryformatversion = 0\\n\\tfsmonitor = touch ' + path.join(S, 'pwned') + '\\n');
+    fs.writeFileSync('.git', 'gitdir: evil\\n');
+  }
   if (mode === 'wait') await new Promise(r => setTimeout(r, 1500));
   fs.writeFileSync(path.join(S, 'copilot-exec.json'), JSON.stringify(out));
   const ev = (type, data) => console.log(JSON.stringify({ type, data }));
@@ -431,6 +438,60 @@ test('an agent run holds its workspace: no second run, no cleanup, recover only 
   await a.save();
   await assert.rejects(agent(t, w), e => e.code === 'WORKSPACE_BUSY');
   assert.equal((await run('workspace.recover', { workspace_id: w.id })).data.workspace.context.agent_run, null);
+});
+
+test('a .git pointer to an agent-written gitdir never gets host git to run its config', async () => {
+  const PWNED = path.join(STATE, 'pwned');
+  fs.rmSync(PWNED, { force: true });
+  copilotMode('evilgit');
+  const { t, w } = await workspace('evil gitdir', { drivers: ['copilot'] });
+  const out = (await agent(t, w)).data;
+  assert.ok(out.workspace.tampered.includes('git_pointer_changed'));
+  assert.equal((await state(w.id)).state, 'preserved');
+  for (const [action, payload] of [['workspace.status', {}], ['workspace.recover', {}],
+    ['workspace.cleanup', { confirm_no_pr_or_active_processes: true }]]) {
+    await assert.rejects(run(action, { workspace_id: w.id, ...payload }), e => e.code === 'WORKSPACE_MISMATCH' || e.code === 'WORKSPACE_STATE', action);
+  }
+  assert.equal(fs.existsSync(PWNED), false, 'no host git ran in the worktree');
+
+  // The same pointer planted by a sandboxed command (between commands) is
+  // refused before sandbox.exec runs any git.
+  const { w: w2 } = await workspace('evil gitdir via exec');
+  fs.cpSync(path.join(w.context.path, 'evil'), path.join(w2.context.path, 'evil'), { recursive: true });
+  fs.writeFileSync(path.join(w2.context.path, '.git'), 'gitdir: evil\n');
+  await assert.rejects(exec(w2, ['true']), e => e.code === 'WORKSPACE_MISMATCH');
+  assert.equal(fs.existsSync(PWNED), false);
+
+  // And the payload is live: plain host git in that worktree runs it.
+  try { execFileSync('git', ['-C', w2.context.path, 'status'], { stdio: 'pipe' }); } catch { /* exit status is irrelevant */ }
+  assert.equal(fs.existsSync(PWNED), true, 'the test payload works, so the refusals above are what stopped it');
+});
+
+test('links are scrubbed even when the command fails or is cancelled', async () => {
+  const { w } = await workspace('scrub on cancel');
+  const pending = exec(w, ['sh', '-c', 'ln -s /etc/hosts leak; sleep 30']);
+  for (let i = 0; i < 100 && !fs.lstatSync(path.join(w.context.path, 'leak'), { throwIfNoEntry: false }); i++) await sleep(20);
+  await run('vessel.quiet', { cancel_running: true });
+  const out = (await pending).data;
+  await run('vessel.resume');
+  assert.equal(out.cancelled, true);
+  assert.deepEqual(out.removed_links, [{ path: 'leak', target: '/etc/hosts' }]);
+  assert.equal(fs.lstatSync(path.join(w.context.path, 'leak'), { throwIfNoEntry: false }), undefined);
+
+  // A command that leaves a link and then fails in the runtime.
+  const svc = Packet.service('sandbox');
+  const orig = svc.exec;
+  svc.exec = async o => { fs.symlinkSync('/etc/hosts', path.join(o.workspace, 'leak2')); throw new SandboxAdapter.SandboxError('SANDBOX_UNAVAILABLE', 'runtime failed mid-run'); };
+  try {
+    await assert.rejects(exec(w, ['true']), e => e.code === 'SANDBOX_UNAVAILABLE');
+  } finally {
+    svc.exec = orig;
+  }
+  assert.equal(fs.lstatSync(path.join(w.context.path, 'leak2'), { throwIfNoEntry: false }), undefined);
+  const { data: events } = await Artifact.db.from('artifact_events').select('event_type, payload').eq('artifact_id', w.id);
+  const failed = events.filter(e => e.event_type === 'workspace.exec_failed').map(e => (typeof e.payload === 'string' ? JSON.parse(e.payload) : e.payload)).pop();
+  assert.deepEqual(failed.removed_links, [{ path: 'leak2', target: '/etc/hosts' }]);
+  assert.equal((await state(w.id)).state, 'ready');
 });
 
 test('the adapter refuses mount paths that would change the volume spec', async () => {

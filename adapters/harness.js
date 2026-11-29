@@ -94,6 +94,9 @@ const KINDS = {
         '-p',
         '--restricted', '--strict-mcp-config',
         '--tools', write ? 'Read,Grep,Glob,Edit,Write' : 'Read,Grep,Glob',
+        // A second layer only: worktree.inspect refuses a changed pointer
+        // before any git runs, whoever changed it.
+        ...(write ? ['--disallowedTools', 'Edit(.git)', 'Write(.git)'] : []),
         '--permission-mode', 'dontAsk',
         '--output-format', 'json',
         '--no-session-persistence',
