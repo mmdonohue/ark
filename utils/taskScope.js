@@ -49,7 +49,8 @@ function assertApprovedScope(context = {}) {
 //   driver?:   'claude'          // a single pin (older shape; not with drivers)
 //   model?:    '...'             // default model for entries that don't name one
 //   failover?: boolean           // default true
-//   sandbox?:  { runtime, network, image, timeout_ms }  // reserved writable scope
+//   sandbox?:  { runtime, network, image, timeout_ms }  // where sandbox.exec runs commands;
+//                                                       // drivers/model stay the host-side agent
 // }
 // Returns an error message, or null when the shape is valid. Unknown keys
 // are refused so a typo can't silently fall back to the global order.
@@ -71,9 +72,6 @@ function policyError(policy) {
         || typeof s.image !== 'string' || s.image.length > 512 || !SANDBOX_IMAGE.test(s.image)
         || !Number.isInteger(s.timeout_ms) || s.timeout_ms < 1 || s.timeout_ms > 2147483647) {
       return 'execution_policy.sandbox requires apple-container, network none, a sha256-pinned image and a positive timeout_ms';
-    }
-    if (['driver', 'drivers', 'model', 'failover'].some(k => k in policy)) {
-      return 'execution_policy.sandbox cannot be combined with a review driver policy';
     }
   }
   if (policy.driver != null && !_str(policy.driver)) return 'execution_policy.driver must be a driver name';

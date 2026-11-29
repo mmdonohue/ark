@@ -219,17 +219,43 @@ Worktrees can contain tracked secrets and are **not security sandboxes**.
 This lifecycle does not run agents, execute tests, publish branches or create
 PRs; read-only reviews continue to use archive snapshots.
 
-For a future offline writable run, a workspace task can also declare
-`repo.write` and an `execution_policy.sandbox` with `runtime` set to
-`apple-container`, `network` set to `none`, a digest-pinned `image` such as
-`registry.example/agent@sha256:<64 lowercase hex characters>`, and a positive
-`timeout_ms` no greater than 2147483647. The owner approval pins this policy
-alongside the workspace scope. It cannot be combined with review driver
-settings. **This only records intent:** no sandbox or writable agent executor
-is implemented, and `harness.run`, `harness.watch`, and workflow review steps
-refuse sandbox policies. A later executor must separately approve the agent
-invocation and enforce isolation, process recovery and workspace coordination;
-this policy by itself does not establish a security boundary.
+A workspace task can also declare `repo.write` and an
+`execution_policy.sandbox`:
+- `runtime` set to `apple-container`
+- `network` set to `none`
+- a digest-pinned toolchain `image` such as
+  `registry.example/node@sha256:<64 lowercase hex characters>`
+- a positive `timeout_ms` no greater than 2147483647
+
+The owner approval pins this policy alongside the workspace scope and any
+`drivers`. The drivers are the host-side agent that will decide what to run.
+
+`sandbox.exec` with `{"workspace_id":"<id>","argv":["npm","test"]}` runs one
+command in that workspace. It requires the foreground owner, or an agent run
+delegated for the same task. Every call re-checks the task's approval,
+scope, intent and repository location.
+
+The command runs in a throwaway container:
+- the worktree is mounted at `/workspace`
+- no network or DNS, and no Linux capabilities
+- a read-only root filesystem, with a writable `/tmp`
+- uid `1000:1000` (configure with `sandbox.user`)
+- no host environment
+
+The guest can edit files but can't commit or push: the worktree's Git
+metadata isn't mounted.
+
+The image runs only if its digest is already present locally
+(`container image list`); ARK never pulls. While a command runs, the
+workspace is `running`: a second exec, `workspace.cleanup`, and
+`workspace.recover` are refused until that process exits. Lamb Mode holds
+new commands, and `cancel_running` stops a running container. Each run
+records a `workspace.exec` event with the exit code, duration, and output
+hashes.
+
+`harness.run`, `harness.watch`, and workflow review steps still refuse
+sandbox policies. Connecting a writable agent run to `sandbox.exec` is the
+next step.
 
 ## Pipelines
 

@@ -27,6 +27,7 @@ const HINTS = {
   'artifact.events.list': '{ artifact_id }. Change history.',
   'ledger.list': '{ action?, status?, limit? }. Execution records.',
   'ledger.get': '{ ledger_id }',
+  'sandbox.exec': '{ workspace_id, argv: ["npm", "test"], timeout_ms? }. Runs one command in your task\'s workspace, mounted at /workspace in an offline container (no network, no package installs). Returns exit_code, timed_out, and the last 64 KiB of stdout/stderr.',
   'task.propose': '{ title, description, required_capabilities?, acceptance_criteria?, derived_from? }. Creates a task in state "proposed" (it cannot run until a person approves it).',
 };
 
