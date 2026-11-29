@@ -17,6 +17,34 @@
 
 **Order:** 5th, after self-update, #41, #40 and #39-A. The smallest first PR is Phase A plus B: provision, status, recover and safe cleanup of per-task worktrees, against disposable repos, with no agent writing yet.
 
+## Status 2026-11-29
+
+**Built:**
+- Phases A+B: governed worktree workspace lifecycle (#61)
+- Sandbox policy intent, `apple-container` / `network: none` / digest-pinned image (#62). It records intent only and enforces nothing.
+
+**Phase C reframed (owner decision, 2026-11-29).** #62 assumed the whole agent, model included, runs inside the container, so phase C stalled on choosing an "offline coding-agent image". Instead, split the agent's model and loop from execution:
+
+- **The model and loop stay on the host**, on the existing harness drivers. Copilot is first, in line with the provider order (Copilot → Anthropic API → Claude). The agent's working directory is the approved worktree. Its only built-in tools are read and edit, confined to that worktree. It gets no shell, no web fetch and no host credentials.
+- **Execution happens in the sandbox.** The worktree is mounted into an Apple Container started with `network: none`. The agent runs commands (tests, builds, linters) only through one governed tool, `sandbox.exec`, served to the driver over MCP and routed through `dispatch()` (PCER, capability, ledger). A command's code never runs on the host.
+- **External access is mediated, never direct.** "Offline" means the guest has no network. The agent reaches outside systems only through governed MCP tools that ARK serves from the host. Each tool is allowlisted, capability-checked and ledgered:
+  - **GitHub, read-only:** repo files, PRs and checks. GitHub writes such as branch push and PR creation remain phase D and gated.
+  - **Public endpoints:** HTTP GET against an owner-approved list of host prefixes, for example the vessel's public site and API for smoke checks. No credentials are attached.
+  - Neither tool is reachable from inside the guest. **Code under test stays fully offline**, so an install or test script cannot borrow the agent's reach.
+- **The image is a toolchain image, not an agent image.** An example is a Node image pinned by `@sha256`. It runs only by digest reference, after checking that the digest is present locally. If it isn't present, the run is refused rather than fetched. Dependencies must already be in the worktree or image, because the guest cannot install packages.
+- **Policy change:** `execution_policy` may combine `drivers` with `sandbox`, and `taskScope.policyError` stops refusing that combination. Approval pins the driver order, the sandbox policy, and the MCP tool and endpoint allowlist together.
+- **Still to verify before untrusted execution:**
+  - `/dev/vsock` remains visible in the guest even when masked. The working hypothesis is that it is the container runtime's own init channel, so audit what the host accepts on it rather than trying to remove it.
+  - Per-exec timeout, cancellation through Lamb Mode `cancel_running`, and crash recovery that is coordinated with workspace cleanup.
+- **Fully offline later:** a local model on the host can replace the provider within the same split. Guest traffic is never routed to host services.
+
+**Smallest next PR:**
+- `sandbox.exec` behind the existing policy, tested with a fake container runner
+- the `drivers` + `sandbox` policy combination
+- an MCP shim that exposes only `sandbox.exec`
+
+Mediated GitHub and endpoint tools come in a follow-up.
+
 
 ## Intent
 
@@ -74,7 +102,7 @@ Inspect actual CLI, snapshot, harness, task/approval, workflow, dispatch, and Gi
 ### Phase B — Workspace provisioning
 Implement create/list/status/recover/cleanup of task worktrees with lifecycle ledger entries, repository-scoped mutual exclusion, and disposable repo tests. No writable AI execution yet.
 
-### Phase C — Writable harness mode
+### Phase C — Writable harness mode (reframed 2026-11-29, see Status)
 Connect specifically approved implementation tasks to worktree cwd and writable agent policy under a sandbox. Enforce filesystem/network/secret restrictions and provider compatibility. No broad permissions for read-only drivers.
 
 ### Phase D — PR handoff and test memory
