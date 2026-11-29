@@ -12,6 +12,7 @@ const MetricsAdapter   = require('../adapters/metrics');
 const ServicesAdapter  = require('../adapters/services');
 const LLMAdapter       = require('../adapters/llm');
 const HarnessAdapter   = require('../adapters/harness');
+const SandboxAdapter   = require('../adapters/sandbox');
 const RemoteAdapter    = require('../adapters/remote');
 
 class Manifest {
@@ -45,6 +46,7 @@ class Manifest {
     this.register('services', new ServicesAdapter(this.config.services || {}, this));
     this.register('llm',      new LLMAdapter(this.config.llm         || {}));
     this.register('harness',  new HarnessAdapter(this.config.harness || {}));
+    this.register('sandbox',  new SandboxAdapter(this.config.sandbox || {}));
 
     // Connect all adapters that have a connect() method
     await Promise.all(

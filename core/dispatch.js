@@ -39,6 +39,7 @@ const SystemActions    = require('../actions/SystemActions');
 const ApprovalActions  = require('../actions/ApprovalActions');
 const VesselActions    = require('../actions/VesselActions');
 const WorkspaceActions = require('../actions/WorkspaceActions');
+const SandboxActions   = require('../actions/SandboxActions');
 const HostActions      = require('./hostActions');
 const vesselMode       = require('../utils/vesselMode');
 
@@ -163,6 +164,7 @@ const ACTION_REGISTRY = {
   'workspace.status':      { capability: 'workspace.read', handler: WorkspaceActions.status },
   'workspace.recover':     { capability: 'workspace.recover', handler: WorkspaceActions.recover },
   'workspace.cleanup':     { capability: 'workspace.cleanup', handler: WorkspaceActions.cleanup },
+  'sandbox.exec':          { capability: 'sandbox.exec', handler: SandboxActions.exec },
 
   // Scheduled intent — see actions/EventActions.js. Nothing here executes;
   'event.list':            { capability: 'artifact.read',    handler: EventActions.list },
