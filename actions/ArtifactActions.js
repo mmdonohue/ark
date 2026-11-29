@@ -280,7 +280,7 @@ async function list(ctx, payload, packet) {
 // e.g. { state: 'proposed' } for open tasks. Same visibility rules as list.
 const SEARCH_KEY = /^[a-z_][a-z0-9_]{0,63}$/i;
 async function search(ctx, payload, packet) {
-  const { q = '', artifact_type, status, tag_keys, context = {}, limit = 25, ark_id } = payload;
+  const { q = '', artifact_type, status, tag_keys, context = {}, limit = 25, ark_id, with_body = false } = payload;
 
   // Optional scope: only direct members of one Ark (a project's dashboard
   // panels). The Ark itself must be visible to the caller; members still go
@@ -303,9 +303,13 @@ async function search(ctx, payload, packet) {
   // the rest so a query can't inject filter syntax.
   const words = String(q).replace(/[%,()*\\:"']/g, ' ').split(/\s+/).filter(w => w.length > 1).slice(0, 6);
 
+  // with_body: the same rows under the same store and visibility rules, plus
+  // body and published_at (for a feed that shows content, without one
+  // artifact.get per row).
   const artifacts = await Artifact.query({
     artifact_type, status, tag_keys, filters, words, ids,
     limit: Math.min(Math.max(Number(limit) || 25, 1), 100),
+    ...(with_body === true ? { select: `${Artifact.LIST_COLUMNS}, body, published_at` } : {}),
   }, ctx);
 
   packet.log.push(`artifact.search → ${artifacts.length} results${words.length ? ` for "${words.join(' ')}"` : ''}${ark_id ? ` in ark:${ark_id}` : ''}`);

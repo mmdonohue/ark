@@ -1,15 +1,25 @@
 'use strict';
 
 // Opt-in HTTP adapter, independent of the token-protected, loopback ark serve.
-// Host supplies the configured dispatch and server-owned ARK identity.
-// POST creates private drafts only; GET exposes only explicitly published entries.
+// The host supplies dispatch and a server-owned writer identity.
+//
+// GET  reads as an anonymous GUEST of the configured store, so ARK's own
+//      store and visibility rules decide what is public (context.visibility
+//      'public'); the adapter's filter is a second check, not the only one.
+//      Results are cached briefly, so the public route can't be used to
+//      hammer the database.
+// POST creates a private draft only, as a non-owner writer: a leaked token
+//      can add drafts, never publish, read private data or act as the owner.
 const http = require('node:http');
 const crypto = require('node:crypto');
 const MAX_BYTES = 12 * 1024;
+const FEED_LIMIT = 100;
+const FEED_TTL_MS = 30 * 1000;
+const OWNER_RANK = 100;
 
-function send(res, status, body, publicRead = false) {
+function send(res, status, body, { publicRead = false, maxAge = 0 } = {}) {
   const headers = { 'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
+    'cache-control': maxAge ? `public, max-age=${maxAge}` : 'no-store', 'x-content-type-options': 'nosniff' };
   if (publicRead) headers['access-control-allow-origin'] = '*';
   res.writeHead(status, headers);
   res.end(JSON.stringify(body));
@@ -25,14 +35,22 @@ function authorized(header, token) {
 
 function isPublicPostcard(a, journalKey) {
   return a?.artifact_type === 'journal' && a.status === 'published'
-    && a.context?.visibility === 'global'
-    && a.context?.public_journal_key === journalKey
-    && (a.inactive === false || a.inactive === 0 || a.inactive == null);
+    && a.context?.visibility === 'public'
+    && a.context?.public_journal_key === journalKey;
 }
 
-function createPostcardJournalHandler({ dispatch, ctx, journalKey, writeToken }) {
+// The public projection: these four fields and nothing else.
+const project = a => ({ id: a.id, title: a.title || null, text: a.body || '', published_at: a.published_at || null });
+
+function createPostcardJournalHandler({ dispatch, ctx, journalKey, writeToken, now = Date.now }) {
   if (typeof dispatch !== 'function' || !ctx || typeof ctx !== 'object') {
-    throw new Error('Configured dispatch and server-owned ARK context are required');
+    throw new Error('Configured dispatch and a server-owned writer context are required');
+  }
+  if (!ctx.store_id || !(ctx.ark_actor_id || ctx.user_id)) {
+    throw new Error('The writer context must name a store and an actor');
+  }
+  if ((ctx.rank ?? 0) >= OWNER_RANK || ctx.delegation) {
+    throw new Error('Use a dedicated non-owner writer: the write token must not carry owner authority');
   }
   if (!valid(journalKey, 100) || !/^[a-z0-9][a-z0-9_-]*$/.test(journalKey)) {
     throw new Error('journalKey must be an explicit collection slug');
@@ -40,24 +58,31 @@ function createPostcardJournalHandler({ dispatch, ctx, journalKey, writeToken })
   if (!valid(writeToken, 4096) || Buffer.byteLength(writeToken) < 32) {
     throw new Error('writeToken must be a secret of at least 32 bytes');
   }
+  const writer = Object.freeze({ ...ctx, source: 'postcard-submission' });
+  const guest = Object.freeze({ store_id: ctx.store_id, role: 'GUEST', rank: 0, source: 'public-postcard-read' });
+  let cached = null; // { at, postcards }
+
+  async function feed() {
+    if (cached && now() - cached.at < FEED_TTL_MS) return cached.postcards;
+    const result = await dispatch({
+      action: 'artifact.search',
+      payload: { artifact_type: 'journal', status: 'published', with_body: true,
+        context: { public_journal_key: journalKey, visibility: 'public' }, limit: FEED_LIMIT },
+      meta: { source: 'public-postcard-read' },
+    }, guest);
+    if (!result?.ok || !Array.isArray(result.data?.artifacts)) throw new Error('catalog unavailable');
+    const postcards = result.data.artifacts.filter(a => isPublicPostcard(a, journalKey)).map(project);
+    cached = { at: now(), postcards };
+    return postcards;
+  }
 
   return (req, res) => {
     const pathname = new URL(req.url, 'http://localhost').pathname;
     if (pathname !== '/v1/journal/postcards') return fail(res, 404, 'NOT_FOUND');
     if (req.method === 'GET') {
-      return Promise.resolve().then(() => dispatch({
-        action: 'artifact.search',
-        payload: { artifact_type: 'journal', status: 'published',
-          context: { public_journal_key: journalKey }, limit: 100 },
-        meta: { source: 'public-postcard-read' },
-      }, { ...ctx, source: 'public-postcard-read' }))
-        .then(result => {
-          if (!result?.ok || !Array.isArray(result.data?.artifacts)) return fail(res, 502, 'CATALOG_UNAVAILABLE');
-          const postcards = result.data.artifacts.filter(a => isPublicPostcard(a, journalKey))
-            .map(a => ({ id: a.id, title: a.title || null,
-              text: a.body || '', published_at: a.published_at || null }));
-          return send(res, 200, { ok: true, postcards }, true);
-        }).catch(() => fail(res, 502, 'CATALOG_UNAVAILABLE'));
+      return feed()
+        .then(postcards => send(res, 200, { ok: true, postcards }, { publicRead: true, maxAge: FEED_TTL_MS / 1000 }))
+        .catch(() => fail(res, 502, 'CATALOG_UNAVAILABLE'));
     }
 
     if (req.method !== 'POST') return fail(res, 405, 'METHOD_NOT_ALLOWED');
@@ -88,7 +113,7 @@ function createPostcardJournalHandler({ dispatch, ctx, journalKey, writeToken })
             visibility: 'private', status: 'draft',
             context: { public_journal_key: journalKey, submission_kind: 'postcard' } },
           meta: { source: 'postcard-submission' },
-        }, { ...ctx, source: 'postcard-submission' });
+        }, writer);
         if (!result?.ok || !result.data?.artifact?.id) return fail(res, 502, 'CREATE_FAILED');
         return send(res, 201, { ok: true, id: result.data.artifact.id, status: 'draft' });
       } catch { return fail(res, 502, 'CREATE_FAILED'); }
@@ -106,4 +131,4 @@ function createPostcardJournalServer(config, { host = '127.0.0.1', port = 0 } = 
     }));
   });
 }
-module.exports = { createPostcardJournalHandler, createPostcardJournalServer, isPublicPostcard };
+module.exports = { createPostcardJournalHandler, createPostcardJournalServer, isPublicPostcard, FEED_TTL_MS };

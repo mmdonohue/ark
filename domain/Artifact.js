@@ -217,7 +217,7 @@ class Artifact extends Packet {
     if (Array.isArray(ids) && !ids.length) return [];
     let q = Artifact.db
       .from('artifacts')
-      .select(select || 'id, artifact_type, title, slug, summary, status, context, tag_keys, metadata, created_at, updated_at')
+      .select(select || Artifact.LIST_COLUMNS)
       .eq('inactive', inactive)
       .order(order?.column || 'updated_at', { ascending: order?.ascending ?? false })
       .limit(limit);
@@ -261,6 +261,9 @@ function _packetFingerprint(data) {
   };
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
+
+// List rows leave out body; artifact.search adds it with with_body.
+Artifact.LIST_COLUMNS = 'id, artifact_type, title, slug, summary, status, context, tag_keys, metadata, created_at, updated_at';
 
 module.exports = Artifact;
 module.exports._internals = { _packetFingerprint, _isVisibleArtifact: Artifact._isVisibleArtifact };

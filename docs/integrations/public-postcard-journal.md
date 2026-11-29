@@ -1,82 +1,106 @@
 # Public postcard journal endpoint (opt-in host adapter)
 
-This integration provides a small text-only journal API for a **single owner-selected collection**. It does **not** modify ARK Core, the owner-only Mission Control gateway, or the artifact schema.
+A small text-only journal API for **one owner-selected collection**. It doesn't
+change the owner-only Mission Control gateway or the artifact schema. Its only
+Core addition is `with_body` on `artifact.search`: the same rows under the same
+rules, plus `body` and `published_at`.
 
 ## Routes
 
-- GET /v1/journal/postcards — public, read-only JSON feed. Only journal artifacts with all of the following properties can appear:
-  - artifact_type = journal
-  - status = published
-  - context.visibility = global
-  - context.public_journal_key = configured collection slug
-  - not archived
-- POST /v1/journal/postcards — requires Authorization: Bearer <writeToken>, JSON with a nonempty text string (at most 8,000 chars), and optional title (at most 140 chars). Creates a **private, draft journal artifact**, ignoring any caller-supplied status, context, visibility, store, or artifact type. Returns its ID and draft status.
+- `GET /v1/journal/postcards`: a public, read-only JSON feed. It is read as
+  an anonymous **GUEST** of the configured store, so ARK's own store and
+  visibility rules decide what's visible, and the adapter's filter is a second
+  check. An entry appears only if:
+  - `artifact_type` is `journal` and `status` is `published`
+  - `context.visibility` is `public`
+  - `context.public_journal_key` is the configured collection slug
+  - it isn't archived
 
-**Hard invariant: `background_noise` is never public**, even if the journal is published. The adapter must never serialize it in any public feed, search result, metadata expansion, preview, or export. Do not add a switch to expose it. If an author wishes to share a surrounding detail, they must explicitly incorporate that detail into the separately approved public story; the source background noise remains private.
+  The response is cached for 30 s (`cache-control: public, max-age=30`),
+  so the route can't be used to hammer the database. It returns at most 100
+  entries.
+- `POST /v1/journal/postcards`: requires `Authorization: Bearer <writeToken>`
+  and JSON with a non-empty `text` (at most 8,000 characters) and an
+  optional `title` (at most 140). It creates a **private draft** journal
+  artifact. Any caller-supplied status, context, visibility, store or type is
+  ignored. It returns the new ID and `status: "draft"`.
 
-The GET response is an intentionally tiny public projection (ID, title, text, published_at). It does not return source traces, actor identifiers, raw metadata, or other journal records. Postcards are plain text, not HTML/Markdown rendered by this adapter. Hosts must HTML-escape client rendering to avoid injecting untrusted content.
+The feed returns exactly `{ id, title, text, published_at }` per entry: no
+actor identifiers, metadata or other records. Postcards are plain text, so
+clients must HTML-escape them when rendering.
 
-## Wiring into an authorized host
+## Wiring into a host
 
-The adapter exports a Node HTTP handler and a small standalone server helper, both requiring an explicitly configured ARK dispatcher, an authorized **server-owned** context for the intended vessel, a journal slug, and a secret token.
-
-\`\`\`js
+```js
 const { createPostcardJournalServer } = require('./integrations/postcardJournal');
 const { bootstrap } = require('./core/bootstrap');
 const { dispatch } = require('./core/dispatch');
 
-// Configure ARK's intended host/storage/identity using the existing
-// authorized host boot procedure before this snippet.
 await bootstrap(hostConfig);
 const gateway = await createPostcardJournalServer({
   dispatch,
-  ctx: authorizedServerOwnedVesselContext,
+  // A dedicated non-owner actor (rank < 100) of the vessel's store.
+  ctx: { ark_actor_id: 'postcard-writer', store_id: 1, rank: 10, role: 'USER' },
   journalKey: 'still-here',
   writeToken: process.env.POSTCARD_WRITE_TOKEN,
 }, { host: '127.0.0.1', port: 3101 });
-\`\`\`
+```
 
-The variables hostConfig and authorizedServerOwnedVesselContext in this example are **host-supplied placeholders**, not exported ARK APIs. Do not populate these from HTTP headers, query strings or caller-supplied JSON. Do not commit the token. Configure a random secret of at least 32 bytes and protect it like an API key. This integration deliberately requires explicit host setup; there is no auto-enabled public listener.
+- **`ctx` is the writer.** The adapter refuses an owner-rank or delegated
+  context, so the write token never carries owner authority. A leaked token
+  can add drafts, but it can't publish, read private data or act as the
+  owner.
+- **Never build `ctx` from the request.** Don't take it from HTTP headers,
+  query strings or caller JSON.
+- **`writeToken`:** a random secret of at least 32 bytes. Don't commit it.
+- **Nothing starts on its own.** There is no auto-enabled listener.
 
-**Public deployment requires additional host work:** configure HTTPS/TLS termination and a reverse proxy to this listener or mount the handler in a trusted HTTP platform; impose per-IP/authenticated-user rate limits, request timeouts, and operational abuse controls at the edge. Never expose the existing ark serve /api/action endpoint, its bearer token, or its privileged actor context to the public. For Vercel/serverless deployment, mount the handler in a compatible request adapter with durable cloud-backed storage; do not expect an in-process SQLite database or a long-lived local listener to persist across serverless invocations.
+A public deployment still needs host work:
+- TLS termination and a reverse proxy
+- per-IP rate limits and request timeouts at the edge
+- never exposing `ark serve`'s `/api/action`, its token or its owner context
+
+On serverless, mount the handler with durable cloud storage. An in-process
+SQLite file won't persist across invocations.
 
 ## Example write
 
-\`\`\`sh
+```sh
 curl -X POST https://YOUR-HOST/v1/journal/postcards \
   -H "Authorization: Bearer $POSTCARD_WRITE_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"title":"The Mail Bag","text":"When I was young, we trained on a postal bag stuffed with newspapers."}'
-\`\`\`
+```
 
-Response:
-
-\`\`\`json
+```json
 {"ok":true,"id":"<generated-artifact-id>","status":"draft"}
-\`\`\`
+```
 
-**Review and publication happen separately through the authenticated ARK owner interface**, using the existing governed artifact.update action on that specific ID:
+## Publishing
 
-\`\`\`json
+The owner reviews and publishes through the authenticated ARK owner interface.
+`artifact.update` merges `context`, so the journal key is kept:
+
+```json
 {
   "action": "artifact.update",
   "payload": {
     "artifact_id": "<generated-artifact-id>",
     "status": "published",
-    "context": { "visibility": "global" }
+    "published_at": "2026-11-29T12:00:00.000Z",
+    "context": { "visibility": "public" }
   }
 }
-\`\`\`
+```
 
-The journal key remains part of the existing context during the update. The artifact appears in the public feed only after **both** publication requirements are satisfied. Do not publish private conversations or personal details without explicit review.
+An entry shows up within 30 s of being published. Archiving it
+(`artifact.archive`) removes it.
 
-## Limitations and next tasks
+## Limitations
 
-- No third-party anonymous write: the POST route accepts arbitrary *text content*, not arbitrary unauthenticated authors. A public guestbook would need anti-spam moderation, separate submitter identity and a tighter security design.
-- The GET currently returns up to 100 matching entries and does not paginate. Add cursor pagination and cache policy before a high-volume deployment.
-- Any later optional `background_noise` POST field must be stored privately and excluded from all public DTOs with allowlist tests; publication must not change that rule.
-- No automatic assistant-to-ARK publishing: an assistant must have an authorized connector or API credential; a conversation alone does not confer network access.
-- The token grants only intake of **drafts** in one journal collection, but the backing host identity must still be carefully scoped and protected. A further application-specific capability dedicated to journal submissions is preferable to a broad owner context before third-party use.
-- Automated tests cover HTTP filtering and request handling with a fake governed dispatcher; full end-to-end ARK/SQLite and remote-host deployment remain to be validated by the implementation owner.
-
-This intentionally small adapter demonstrates public journal projections without making the ARK runtime itself a public service.
+- The POST accepts arbitrary text from whoever holds the token. It is not
+  an anonymous guestbook, which would need moderation and submitter
+  identity.
+- There is no pagination beyond 100 entries.
+- Tests run the adapter against the real `dispatch()` and SQLite. A
+  remote-host deployment hasn't been tested.
