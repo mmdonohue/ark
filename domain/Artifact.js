@@ -16,7 +16,7 @@ class Artifact extends Packet {
       existingType = data?.artifact_type;
     }
     const types = [this.data.artifact_type, existingType];
-    if (types.includes('workspace') && !['workspace.provision', 'workspace.recover', 'workspace.cleanup', 'sandbox.exec'].includes(this.context.action)) {
+    if (types.includes('workspace') && !['workspace.provision', 'workspace.recover', 'workspace.cleanup', 'sandbox.exec', 'harness.run'].includes(this.context.action)) {
       throw Object.assign(new Error('Workspace records can only be changed through workspace actions'), { status: 403, code: 'WORKSPACE_PROTECTED' });
     }
     if (types.includes('vessel_mode') && !['vessel.quiet', 'vessel.resume'].includes(this.context.action)) {

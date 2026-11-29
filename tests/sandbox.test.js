@@ -81,10 +81,47 @@ process.exit(2);
 `, { mode: 0o755 });
 }
 
+// A fake Copilot CLI (1.0.106 JSONL events). It reads the ark MCP config it
+// was handed, calls the run's callback the way the shim would, and edits
+// files in its cwd. copilot-mode.txt picks the behavior: normal | pointer
+// (rewrites the worktree's .git file) | link (asks the sandbox to plant a
+// link to a host file) | wait (holds the run for a moment).
+const COPILOT = path.join(TMP, 'copilot');
+function fakeCopilot() {
+  fs.writeFileSync(COPILOT, `#!/usr/bin/env node
+const fs = require('fs'), path = require('path');
+const S = ${JSON.stringify(STATE)};
+if (process.argv.includes('--version')) { console.log('copilot 1.0.106'); process.exit(0); }
+fs.writeFileSync(path.join(S, 'copilot-args.json'), JSON.stringify(process.argv.slice(2)));
+let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end', async () => {
+  const mode = fs.existsSync(path.join(S, 'copilot-mode.txt')) ? fs.readFileSync(path.join(S, 'copilot-mode.txt'), 'utf8').trim() : 'normal';
+  const cfg = JSON.parse(fs.readFileSync(process.argv.find(a => a.startsWith('--additional-mcp-config=@')).slice('--additional-mcp-config=@'.length), 'utf8'));
+  const env = cfg.mcpServers.ark.env;
+  const workspace_id = /"workspace_id": "([^"]+)"/.exec(input)[1];
+  const call = (action, payload) => fetch(env.ARK_CALLBACK_URL + '/dispatch', { method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + env.ARK_CALLBACK_TOKEN },
+    body: JSON.stringify({ action, payload }) }).then(r => r.json());
+  fs.writeFileSync('file.txt', 'changed by the agent\\n');
+  let out;
+  if (mode === 'link') out = await call('sandbox.exec', { workspace_id, argv: ['ln', '-s', '/etc/hosts', 'leak'] });
+  else out = await call('sandbox.exec', { workspace_id, argv: ['sh', '-c', 'cat file.txt > seen.txt'] });
+  if (mode === 'pointer') fs.writeFileSync('.git', 'gitdir: /tmp/elsewhere\\n');
+  if (mode === 'wait') await new Promise(r => setTimeout(r, 1500));
+  fs.writeFileSync(path.join(S, 'copilot-exec.json'), JSON.stringify(out));
+  const ev = (type, data) => console.log(JSON.stringify({ type, data }));
+  ev('session.tools_updated', { model: 'claude-sonnet-5.5' });
+  ev('assistant.message', { content: 'Changed file.txt; sandbox exit ' + out.exit_code });
+  console.log(JSON.stringify({ type: 'result', exitCode: 0, usage: { premiumRequests: 1 } }));
+});
+`, { mode: 0o755 });
+}
+const copilotMode = m => fs.writeFileSync(path.join(STATE, 'copilot-mode.txt'), m);
+
 before(async () => {
   fs.mkdirSync(REPO, { recursive: true });
   fs.mkdirSync(ROOT, { mode: 0o755 });
   fakeContainer();
+  fakeCopilot();
   git(REPO, 'init', '-q');
   fs.writeFileSync(path.join(REPO, 'file.txt'), 'original\n');
   git(REPO, 'add', 'file.txt');
@@ -92,7 +129,8 @@ before(async () => {
   sha = git(REPO, 'rev-parse', 'HEAD');
   _reset();
   await bootstrap({ db: { driver: 'sqlite', path: DB },
-    workspace: { root: ROOT, repository_roots: [REPOS] }, sandbox: { bin: BIN, reap_interval_ms: 50, reap_tries: 5 } });
+    workspace: { root: ROOT, repository_roots: [REPOS] }, sandbox: { bin: BIN, reap_interval_ms: 50, reap_tries: 5 },
+    harness: { drivers: [{ name: 'copilot', kind: 'copilot', bin: COPILOT }], allowed_roots: [TMP] } });
   project = (await run('ark.create', { title: 'Sandbox project' })).data.ark;
   repo = (await run('repository.add', { project_id: project.id, alias: 'site', path: REPO })).data.repository;
 });
@@ -300,6 +338,99 @@ test('a failed claim release keeps the result and the audit event, and recover c
   const r = (await run('workspace.recover', { workspace_id: w.id })).data.workspace.context;
   assert.equal(r.state, 'ready');
   assert.equal(r.exec, null);
+});
+
+// ── Writable agent runs ──────────────────────────────────────────────────────
+
+const agent = (t, w, extra = {}, ctx = OWNER) => run('harness.run', { task_id: t.id, workspace_id: w.id, ...extra }, ctx);
+const execEvents = async id => (await Artifact.db.from('artifact_events').select('event_type, payload').eq('artifact_id', id)).data
+  .filter(e => e.event_type === 'workspace.exec').map(e => (typeof e.payload === 'string' ? JSON.parse(e.payload) : e.payload));
+
+test('a writable run edits the worktree, runs commands only through sandbox.exec, and reports the change', async () => {
+  copilotMode('normal');
+  const { t, w } = await workspace('agent run', { drivers: ['copilot'] });
+  const out = (await agent(t, w)).data;
+  const meta = out.review.metadata;
+  assert.equal(meta.mode, 'implementation');
+  assert.deepEqual(out.workspace.tampered, []);
+  assert.deepEqual([...out.workspace.changed_paths].sort(), ['file.txt', 'seen.txt']);
+  assert.match(out.workspace.diff_hash, /^[0-9a-f]{64}$/);
+  assert.equal(out.workspace.head, sha, 'nothing committed');
+  assert.equal(fs.readFileSync(path.join(w.context.path, 'seen.txt'), 'utf8'), 'changed by the agent\n', 'the sandbox saw the agent\'s edit');
+  assert.deepEqual(meta.ark_calls.map(c => [c.action, c.ok]), [['sandbox.exec', true]]);
+  assert.equal((await execEvents(w.id)).pop().delegation.task_id, t.id);
+
+  const args = JSON.parse(fs.readFileSync(path.join(STATE, 'copilot-args.json'), 'utf8'));
+  assert.equal(args.find(a => a.startsWith('--available-tools=')), '--available-tools=view,grep,glob,edit,create,apply_patch,ark-ark_dispatch');
+  for (const a of [`--allow-tool=write(${path.join(w.context.path, '**')})`, '--deny-tool=write(.git)', '--deny-tool=shell', '--deny-tool=url', '--disallow-temp-dir']) {
+    assert.ok(args.includes(a), a);
+  }
+  assert.ok(!args.includes('--deny-tool=write'), 'writes are scoped, not denied');
+
+  const c = await state(w.id);
+  assert.equal(c.state, 'ready');
+  assert.equal(c.agent_run, null);
+  // The edits stay for the owner; a second run continues in the same tree.
+  assert.equal((await agent(t, w)).data.workspace.tampered.length, 0);
+});
+
+test('writable runs: owner only, own workspace, approved drivers', async () => {
+  copilotMode('normal');
+  const { t, w } = await workspace('agent refusals', { drivers: ['copilot'] });
+  const { w: other } = await workspace('another task', { drivers: ['copilot'] });
+  await assert.rejects(agent(t, other), e => e.code === 'WORKSPACE_MISMATCH');
+  await assert.rejects(agent(t, w, {}, { ...OWNER, source: 'harness', delegation: { via: 'harness', task_id: t.id } }), e => e.code === 'OWNER_ONLY');
+  await assert.rejects(agent(t, w, {}, { ...OWNER, source: 'system.cycle' }), e => e.code === 'OWNER_ONLY');
+  await assert.rejects(agent(t, w, { driver: 'claude' }), e => e.code === 'POLICY_DENIED');
+  await assert.rejects(run('harness.watch', { task_id: t.id }), e => e.code === 'SANDBOX_NOT_EXECUTABLE');
+});
+
+test('a run that rewrites the .git pointer is flagged and its workspace preserved', async () => {
+  copilotMode('pointer');
+  const { t, w } = await workspace('pointer tamper', { drivers: ['copilot'] });
+  const out = (await agent(t, w)).data;
+  assert.ok(out.workspace.tampered.includes('git_pointer_changed'), JSON.stringify(out.workspace.tampered));
+  assert.match(out.review.summary, /integrity failed/);
+  const c = await state(w.id);
+  assert.equal(c.state, 'preserved');
+  assert.equal(c.agent_run, null);
+  await assert.rejects(exec(w, ['true']), e => e.code === 'WORKSPACE_STATE');
+});
+
+test('a link a sandboxed command plants out of the workspace is removed before the agent can follow it', async () => {
+  copilotMode('link');
+  const { t, w } = await workspace('planted link', { drivers: ['copilot'] });
+  const out = (await agent(t, w)).data;
+  const seen = JSON.parse(fs.readFileSync(path.join(STATE, 'copilot-exec.json'), 'utf8'));
+  assert.deepEqual(seen.removed_links, [{ path: 'leak', target: '/etc/hosts' }]);
+  assert.equal(fs.lstatSync(path.join(w.context.path, 'leak'), { throwIfNoEntry: false }), undefined);
+  assert.deepEqual(out.workspace.tampered, []);
+  assert.deepEqual((await execEvents(w.id)).pop().removed_links, [{ path: 'leak', target: '/etc/hosts' }]);
+
+  // A link already there when a run starts refuses the run; nothing is deleted.
+  fs.symlinkSync('/etc/hosts', path.join(w.context.path, 'preexisting'));
+  await assert.rejects(agent(t, w), e => e.code === 'WORKSPACE_LINK_ESCAPE');
+  assert.ok(fs.lstatSync(path.join(w.context.path, 'preexisting')).isSymbolicLink());
+});
+
+test('an agent run holds its workspace: no second run, no cleanup, recover only once it is gone', async () => {
+  copilotMode('wait');
+  const { t, w } = await workspace('held', { drivers: ['copilot'] });
+  const pending = agent(t, w);
+  for (let i = 0; i < 100 && !(await state(w.id)).agent_run; i++) await sleep(20);
+  assert.equal((await state(w.id)).agent_run.pid, process.pid);
+  await assert.rejects(agent(t, w), e => e.code === 'WORKSPACE_BUSY');
+  await assert.rejects(run('workspace.cleanup', { workspace_id: w.id, confirm_no_pr_or_active_processes: true }), e => e.code === 'WORKSPACE_BUSY');
+  await assert.rejects(run('workspace.recover', { workspace_id: w.id }), e => e.code === 'WORKSPACE_BUSY');
+  await pending;
+  assert.equal((await state(w.id)).agent_run, null);
+
+  // A claim left by a process that died is cleared by recover.
+  const a = await Artifact.findById(w.id, { ...OWNER, action: 'sandbox.exec' });
+  a.assign({ context: { ...a.get('context'), agent_run: { host: os.hostname(), pid: 2147483646, run_key: 'gone', started_at: 'x' } } });
+  await a.save();
+  await assert.rejects(agent(t, w), e => e.code === 'WORKSPACE_BUSY');
+  assert.equal((await run('workspace.recover', { workspace_id: w.id })).data.workspace.context.agent_run, null);
 });
 
 test('the adapter refuses mount paths that would change the volume spec', async () => {

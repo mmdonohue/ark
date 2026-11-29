@@ -153,4 +153,26 @@ async function withRepoLock(common, fn, { recover = false } = {}) {
   }
 }
 
-module.exports = { config, git, resolveRepository, verifyBase, inspect, withRepoLock };
+// Symlinks under root that resolve (or, dangling, point) outside it. The
+// host-side agent's file tools follow links, so a link a sandboxed command
+// planted would let the agent read host files. → [{ path, target }]
+function escapingLinks(root) {
+  const out = execFileSync('find', [root, '-type', 'l', '-print0'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return out.split('\0').filter(Boolean).flatMap(p => {
+    const target = fs.readlinkSync(p);
+    let real;
+    try { real = fs.realpathSync(p); } catch { real = path.resolve(path.dirname(p), target); }
+    return inside(root, real) ? [] : [{ path: path.relative(root, p), target }];
+  });
+}
+
+// The worktree's .git pointer, which names the repository it belongs to.
+// An agent that could rewrite it could point git at another repository.
+function pointerHash(worktreePath) {
+  const p = path.join(worktreePath, '.git');
+  const st = fs.lstatSync(p, { throwIfNoEntry: false });
+  if (!st || !st.isFile()) return null;
+  return require('crypto').createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+}
+
+module.exports = { config, git, resolveRepository, verifyBase, inspect, withRepoLock, escapingLinks, pointerHash };

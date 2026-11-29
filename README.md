@@ -253,9 +253,34 @@ new commands, and `cancel_running` stops a running container. Each run
 records a `workspace.exec` event with the exit code, duration, and output
 hashes.
 
-`harness.run`, `harness.watch`, and workflow review steps still refuse
-sandbox policies. Connecting a writable agent run to `sandbox.exec` is the
-next step.
+`harness.run` with `{"task_id":"<id>","workspace_id":"<id>"}` starts a
+**writable agent run** on a sandbox task. Only the foreground owner can start
+one.
+
+How it works:
+- The agent's model and loop run on the host, on the task's approved
+  drivers, with failover off.
+- Its file tools are confined to the worktree:
+  - Claude Code: `--restricted` with Read/Grep/Glob/Edit/Write.
+  - Copilot: view/grep/glob/edit/create/apply_patch, writes allowed only
+    under the worktree, the `.git` pointer denied, no temp dir.
+- It has no shell and no web access. It runs commands only through
+  `sandbox.exec` on the `ark_dispatch` tool.
+- Nothing is committed or pushed. The run produces a report artifact
+  (`metadata.mode: "implementation"`) with the changed paths and a hash of
+  the diff against the base. The edits stay in the worktree for the owner.
+
+Safeguards:
+- While the run lasts, the workspace carries an `agent_run` claim, so a
+  second run and `workspace.cleanup` are refused. `workspace.recover` clears
+  the claim only once the run is gone.
+- A symlink pointing outside the workspace refuses the run. Any such link a
+  sandboxed command creates is removed as soon as the command finishes, so
+  the host-side agent can't follow it to host files.
+- A run that moves HEAD, rewrites the `.git` pointer or leaves an escaping
+  link is flagged, and its workspace is set to `preserved`.
+
+`harness.watch` and workflow review steps still refuse sandbox policies.
 
 ## Pipelines
 

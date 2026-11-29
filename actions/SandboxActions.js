@@ -18,7 +18,9 @@
 // and workspace.recover refuses while that pid is alive — so a crash leaves
 // a recoverable record, not a workspace someone can delete mid-run.
 
+const fs = require('fs');
 const os = require('os');
+const path = require('path');
 const crypto = require('crypto');
 const Packet = require('../core/Packet');
 const vesselMode = require('../utils/vesselMode');
@@ -79,6 +81,12 @@ async function _release(ctx, id, common, claim) {
   }
 }
 
+function _scrubLinks(root) {
+  const links = worktree.escapingLinks(root);
+  for (const l of links) fs.unlinkSync(path.join(root, l.path));
+  return links;
+}
+
 async function exec(ctx, payload, packet) {
   const argv = _argv(payload.argv);
   const a = await W.load(ctx, payload.workspace_id);
@@ -123,6 +131,12 @@ async function exec(ctx, payload, packet) {
     error = err;
   } finally {
     live.get(key).delete(ac);
+    // Before anything else can read the tree: remove links the command left
+    // pointing outside the workspace, so the host-side agent's file tools
+    // can't follow them to host files.
+    if (result) {
+      try { result.removed_links = _scrubLinks(c.path); } catch (err) { result.removed_links = { error: err.message }; }
+    }
     liveIds.delete(a.id);
     // The command already ran: a failed release must not swallow its result
     // or its audit event. The claim stays; workspace.recover clears it (this
@@ -139,6 +153,7 @@ async function exec(ctx, payload, packet) {
         stdout: { bytes: result.stdout.bytes, truncated: result.stdout.truncated, sha256: sha(result.stdout.text) },
         stderr: { bytes: result.stderr.bytes, truncated: result.stderr.truncated, sha256: sha(result.stderr.text) },
         ...removal, ...released,
+        ...(result.removed_links?.length || result.removed_links?.error ? { removed_links: result.removed_links } : {}),
         ...(ctx.delegation ? { delegation: ctx.delegation } : {}) };
   await W.event(ctx, a, error ? 'exec_failed' : 'exec', detail);
   if (releaseError) packet.log.push(`sandbox.exec → ${a.id}: claim not released (${releaseError.message}); run workspace.recover`);

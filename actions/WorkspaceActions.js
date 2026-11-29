@@ -162,16 +162,17 @@ async function status(ctx, payload) {
   return { data: { workspace: a.data, observed: worktree.inspect(c) } };
 }
 
-// A sandbox.exec claim can be cleared only once its command is provably
-// over: on this host, either the claiming pid is gone, or it is this process
-// and no command is live here (its release failed). Anything else is left
-// for the owner to inspect (the container carries an ark.workspace label).
-function execGone(claim, id) {
+// A claim (a sandbox command's `exec`, an agent run's `agent_run`) can be
+// cleared only once its work is provably over: on this host, either the
+// claiming pid is gone, or it is this process and nothing is live here for
+// the workspace (its release failed). Anything else is left for the owner to
+// inspect (a container carries an ark.workspace label).
+function claimGone(claim, liveHere, what) {
   if (!claim || claim.host !== os.hostname() || !Number.isInteger(claim.pid) || claim.pid <= 0) {
-    throw fail('WORKSPACE_BUSY', 'A sandbox command claim has unknown or remote ownership; inspect it manually');
+    throw fail('WORKSPACE_BUSY', `A ${what} claim has unknown or remote ownership; inspect it manually`);
   }
   if (claim.pid === process.pid) {
-    if (require('./SandboxActions').isLive(id)) throw fail('WORKSPACE_BUSY', 'A sandbox command is still running in this workspace');
+    if (liveHere) throw fail('WORKSPACE_BUSY', `A ${what} is still running in this workspace`);
     return;
   }
   try {
@@ -180,7 +181,7 @@ function execGone(claim, id) {
     if (probe.code === 'ESRCH') return;
     throw probe;
   }
-  throw fail('WORKSPACE_BUSY', 'A sandbox command is still running in this workspace');
+  throw fail('WORKSPACE_BUSY', `A ${what} is still running in this workspace`);
 }
 
 async function recover(ctx, payload, packet) {
@@ -192,7 +193,8 @@ async function recover(ctx, payload, packet) {
     const fresh = await load(ctx, a.id);
     const current = fresh.get('context');
     checkedLocation(current, fresh.id);
-    if (current.state === 'running') execGone(current.exec, fresh.id);
+    if (current.state === 'running') claimGone(current.exec, require('./SandboxActions').isLive(fresh.id), 'sandbox command');
+    if (current.agent_run) claimGone(current.agent_run, require('./HarnessActions').holdsWorkspace(fresh.id), 'agent run');
     const observed = worktree.inspect(current);
     let state;
     if (observed.exists) {
@@ -206,7 +208,7 @@ async function recover(ctx, payload, packet) {
       state = 'preserved';
     }
     await link(ctx, current.task_id, fresh.id);
-    await save(fresh, { state, exec: null, recovered_at: new Date().toISOString() });
+    await save(fresh, { state, exec: null, agent_run: null, recovered_at: new Date().toISOString() });
     await event(ctx, fresh, 'recovered', { from: current.state, to: state, observed });
     packet.log.push(`workspace.recover → ${fresh.id}: ${state}`);
     return { data: { workspace: fresh.data, observed } };
@@ -228,6 +230,7 @@ async function cleanup(ctx, payload, packet) {
     if (!['ready', 'preserved'].includes(current.state) || !current.creation_confirmed) {
       throw fail('WORKSPACE_STATE', `Workspace is ${current.state} or its creation is unconfirmed; preserve and inspect it manually`);
     }
+    if (current.agent_run) throw fail('WORKSPACE_BUSY', 'An agent run holds this workspace; workspace.recover clears it once that run is gone');
     const observed = worktree.inspect(current);
     if (!observed.exists || observed.dirty || observed.head !== current.base_sha || observed.branch_sha !== current.base_sha || observed.remote_refs.length) {
       throw fail('WORKSPACE_PRESERVED', 'Workspace is missing, dirty, contains commits, or has a remote branch; it will not be removed');
