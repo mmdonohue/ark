@@ -49,7 +49,12 @@ const AUTH_COOLDOWN_MS = 60 * 60 * 1000;
 // Codes a run may fail over on. TIMEOUT is deliberately absent: a hung agent
 // is as likely to be our prompt or snapshot as the provider, and re-running a
 // 15-minute job on the next driver doubles the cost of finding that out.
-const FAILOVER_CODES = new Set(['HARNESS_UNAVAILABLE', 'LIMIT_REACHED', 'RATE_LIMITED', 'AUTH_FAILED', 'BUDGET_EXCEEDED', 'PROVIDER_ERROR']);
+// NETWORK_UNAVAILABLE is absent too: every cloud driver shares this
+// machine's connection, so the next one would fail the same way at the cost
+// of another attempt. PROVIDER_UNAVAILABLE (that provider's 5xx/overload)
+// does fail over; another provider may well be up.
+const FAILOVER_CODES = new Set(['HARNESS_UNAVAILABLE', 'LIMIT_REACHED', 'RATE_LIMITED', 'AUTH_FAILED', 'BUDGET_EXCEEDED', 'PROVIDER_ERROR', 'PROVIDER_UNAVAILABLE']);
+const { NETWORK_TEXT, PROVIDER_TEXT, categoryOf, isOutage } = require('../utils/outage');
 
 // The child gets PATH/HOME and little else — the backend's env carries
 // Supabase/Stripe/OpenRouter secrets that a harness has no business seeing.
@@ -126,6 +131,7 @@ const KINDS = {
       const status = out.api_error_status;
       if (status === 429) return { ok: false, code: 'RATE_LIMITED', message: out.result || 'rate limited', retry_at: parseReset(out.result) };
       if (status === 401 || status === 403) return { ok: false, code: 'AUTH_FAILED', message: out.result || `HTTP ${status}` };
+      if (status >= 500) return { ok: false, code: 'PROVIDER_UNAVAILABLE', message: out.result || `HTTP ${status}` };
       return classifyText(out.result || stderr || `error: ${out.subtype}`, exitCode || 1);
     },
   },
@@ -187,12 +193,14 @@ const KINDS = {
 
 function classifyText(text, exitCode) {
   const t = String(text || '');
+  if (NETWORK_TEXT.test(t)) return { ok: false, code: 'NETWORK_UNAVAILABLE', message: firstLine(t) };
   if (/usage limit|rate.?limit|limit reached|hit your limit|quota|too many requests|\b429\b|premium requests/i.test(t)) {
     return { ok: false, code: 'RATE_LIMITED', message: firstLine(t), retry_at: parseReset(t) };
   }
   if (/not logged in|login required|unauthori[sz]ed|authenticat|\b401\b|\b403\b/i.test(t)) {
     return { ok: false, code: 'AUTH_FAILED', message: firstLine(t) };
   }
+  if (PROVIDER_TEXT.test(t)) return { ok: false, code: 'PROVIDER_UNAVAILABLE', message: firstLine(t) };
   return { ok: false, code: 'PROVIDER_ERROR', message: firstLine(t) || `exit ${exitCode}` };
 }
 
@@ -216,7 +224,7 @@ class HarnessAdapter {
     // realpath both sides, or /var → /private/var style links fail the prefix check
     this.allowedRoots = (resolved.allowed_roots || []).map(r => safeRealpath(r) || path.resolve(r));
     this.statePath = resolved.state_path || (file ? `${file.replace(/\.json$/, '')}.state.json` : null);
-    this._memState = { usage: {}, cooldowns: {} };
+    this._memState = { usage: {}, cooldowns: {}, reach: {} };
     this._probes = new Map();
     this._running = new Map(); // run_key -> child
     this._spawn = config._spawn || spawn; // test seam
@@ -245,6 +253,7 @@ class HarnessAdapter {
         limits: d.limits,
         usage: this._usageToday(d, state),
         cooldown_until: state.cooldowns[d.name] ? new Date(state.cooldowns[d.name]).toISOString() : null,
+        reach: state.reach[d.name] || null,
       });
     }
     return out;
@@ -290,6 +299,7 @@ class HarnessAdapter {
       attempts.push({
         driver: d.name, kind: d.kind, version: result.version || null,
         ok: result.ok, code: result.code || null, message: result.message || null,
+        ...(result.ok ? {} : { category: categoryOf(result.code) }),
         duration_ms: Date.now() - started, cost_usd: result.cost_usd ?? null, requests: result.requests ?? null,
       });
       if (result.ok) return { ...result, driver: d.name, kind: d.kind, attempts };
@@ -297,7 +307,7 @@ class HarnessAdapter {
     }
 
     const last = attempts[attempts.length - 1];
-    throw new HarnessError(last.code, `${last.driver}: ${last.message}`, { attempts });
+    throw new HarnessError(last.code, `${last.driver}: ${last.message}`, { attempts, category: last.category });
   }
 
   cancel(runKey) {
@@ -338,6 +348,11 @@ class HarnessAdapter {
     } else if (parsed.code === 'AUTH_FAILED') {
       this._setCooldown(d, Date.now() + AUTH_COOLDOWN_MS);
     }
+    // Reachability, for status: when this driver last got through, and the
+    // last outage. An outage sets no cooldown; it's not the driver's fault,
+    // and the next run should try again.
+    if (parsed.ok || !isOutage(parsed.code)) this._setReach(d, { last_ok_at: new Date().toISOString() });
+    else this._setReach(d, { last_outage_at: new Date().toISOString(), last_outage_code: parsed.code, last_outage_message: parsed.message || null });
     return { ...parsed, version: probe.version };
   }
 
@@ -382,10 +397,14 @@ class HarnessAdapter {
     this._mutateState(state => { state.cooldowns[d.name] = until; });
   }
 
+  _setReach(d, patch) {
+    this._mutateState(state => { state.reach[d.name] = { ...(state.reach[d.name] || {}), ...patch }; });
+  }
+
   _readState() {
     if (!this.statePath) return this._memState;
     const s = readJson(this.statePath);
-    return { usage: s?.usage || {}, cooldowns: s?.cooldowns || {} };
+    return { usage: s?.usage || {}, cooldowns: s?.cooldowns || {}, reach: s?.reach || {} };
   }
 
   _mutateState(fn) {

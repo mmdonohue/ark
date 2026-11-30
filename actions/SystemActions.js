@@ -31,6 +31,7 @@ const Artifact = require('../domain/Artifact');
 const { _recordEvent } = require('./ArtifactActions');
 const { _childCtx } = require('./WorkflowActions')._internals;
 const S = require('../utils/eventSchedule');
+const { outageOf } = require('../utils/outage');
 
 const HOUR = 3600000;
 const DEFAULT_LOOKBACK_H = 24;
@@ -157,9 +158,13 @@ async function _finish(ctx, { id, claimCtx, ref, base }) {
       outcome = 'dispatched';
     } catch (err) {
       // 4xx = the work refused to start (not ready, not found, not allowed);
-      // anything else broke while running.
-      outcome = err.status >= 400 && err.status < 500 ? 'blocked' : 'failed';
-      error = { code: err.code || null, message: String(err.message || err).slice(0, 300) };
+      // a network or provider outage = it couldn't reach what it needs. Both
+      // are blocked, not failed: nothing about the work itself went wrong.
+      // The claim stays settled either way (at most once); the work's own
+      // task is untouched and runs on its next due occurrence.
+      const outage = outageOf(err);
+      outcome = outage || (err.status >= 400 && err.status < 500) ? 'blocked' : 'failed';
+      error = { code: err.code || null, message: String(err.message || err).slice(0, 300), ...(outage ? { category: outage } : {}) };
     }
   }
 
@@ -290,4 +295,48 @@ async function cycle(ctx, payload, packet) {
   return { data: { at: _iso(now), lookback_hours: lookback, dry_run: !!payload.dry_run, results, running, already_claimed: skipped, tally, stale_after_ms: STALE_AFTER_MS } };
 }
 
-module.exports = { cycle, drain, running, STALE_AFTER_MS, _internals: { occurrenceId, _uuidv5, _pool } };
+// payload: { hours? } (default 24, at most 168) → read-only.
+// Whether work is getting through, and if not, whether it's an outage or a
+// real failure:
+// - drivers: each agent driver's availability, cooldown, and reachability
+//   (when it last got through, and its last network or provider outage)
+// - cycle: this store's occurrences over the window, tallied by outcome,
+//   with outage-blocked ones split out, plus stale claims
+// Changes nothing and calls no provider; the driver check runs only each
+// CLI's local --version (cached for 10 minutes).
+const HEALTH_ROWS = 2000;
+async function health(ctx, payload, packet) {
+  const hours = Math.min(Math.max(Number(payload.hours) || 24, 1), 168);
+  const since = Date.now() - hours * 3600 * 1000;
+  const Packet = require('../core/Packet');
+  const drivers = (await Packet.service('harness').describe()).map(d => ({
+    name: d.name, kind: d.kind, available: d.available, reason: d.reason,
+    cooldown_until: d.cooldown_until, reach: d.reach,
+  }));
+
+  let q = Artifact.db.from('artifact_chains').select('status, error, started_at, completed_at')
+    .eq('action', 'event.occurrence').gte('started_at', _iso(since))
+    .order('started_at', { ascending: false }).limit(HEALTH_ROWS);
+  if (ctx.store_id != null) q = q.eq('store_id', ctx.store_id);
+  const { data: rows, error } = await q;
+  if (error) throw new Error(`cycle history unavailable: ${error.message}`);
+
+  const tally = {};
+  const outages = { network: 0, provider: 0 };
+  let lastOutage = null, stale = 0;
+  for (const r of rows || []) {
+    tally[r.status] = (tally[r.status] || 0) + 1;
+    const e = typeof r.error === 'string' ? (() => { try { return JSON.parse(r.error); } catch { return null; } })() : r.error;
+    if (r.status === 'blocked' && outages[e?.category] != null) {
+      outages[e.category]++;
+      if (!lastOutage) lastOutage = { at: r.completed_at || r.started_at, category: e.category, code: e.code || null, message: e.message || null };
+    }
+    if (r.status === 'claimed' && Date.parse(r.started_at) < Date.now() - STALE_AFTER_MS) stale++;
+  }
+  const cycle = { since: _iso(since), occurrences: rows?.length || 0, truncated: rows?.length === HEALTH_ROWS,
+    tally, blocked_by_outage: outages, last_outage: lastOutage, stale_claims: stale };
+  packet.log.push(`system.health → ${drivers.filter(d => d.available).length}/${drivers.length} drivers available, ${outages.network + outages.provider} outage-blocked occurrence(s) in ${hours}h`);
+  return { data: { at: _iso(Date.now()), hours, drivers, cycle } };
+}
+
+module.exports = { cycle, drain, running, health, STALE_AFTER_MS, _internals: { occurrenceId, _uuidv5, _pool } };

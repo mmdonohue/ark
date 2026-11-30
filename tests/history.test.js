@@ -68,7 +68,7 @@ test('task.history: lifecycle, newest first, from the task and its events', asyn
   const t = await propose('Lifecycle', repo('life'));
   let h = await history(t.id);
   assert.deepEqual(h.entries.map(e => [e.type, e.evidence]), [['task.proposed', 'artifact']]);
-  assert.deepEqual(h.summary.runs, { succeeded: 0, failed: 0, cancelled: 0, cached: 0 });
+  assert.deepEqual(h.summary.runs, { succeeded: 0, failed: 0, cancelled: 0, blocked: 0, cached: 0 });
   assert.equal(h.summary.usage, null);
 
   await run('task.approve', { task_id: t.id, note: 'go' });
@@ -100,7 +100,7 @@ test('task.history: runs with their attempts, cost and ledger row; summary count
   assert.deepEqual(first.run.attempts.map(a => [a.provider, a.ok, a.cost.basis]), [['limited', false, 'unknown'], ['claude', true, 'reported']]);
   assert.ok(runs[0].run.code);
 
-  assert.deepEqual(h.summary.runs, { succeeded: 1, failed: 1, cancelled: 0, cached: 1 });
+  assert.deepEqual(h.summary.runs, { succeeded: 1, failed: 1, cancelled: 0, blocked: 0, cached: 1 });
   assert.deepEqual({ calls: h.summary.usage.calls, failed: h.summary.usage.failed, usd: h.summary.usage.usd_reported, unpriced: h.summary.usage.unpriced },
     { calls: 3, failed: 2, usd: 0.25, unpriced: 2 }, 'a cached rerun adds no calls; failed attempts are unpriced, not $0');
   assert.equal(h.summary.runs_without_attempts, 0);
@@ -133,7 +133,7 @@ test('task.history: runs from before run events say what they are missing', asyn
   assert.deepEqual({ outcome: gone.run.outcome, code: gone.run.code, evidence: gone.evidence, missing: gone.missing },
     { outcome: 'failed', code: 'HARNESS_UNAVAILABLE', evidence: 'last_attempt', missing: ['ledger_id', 'attempts'] });
   assert.equal(h.summary.runs_without_attempts, 1);
-  assert.deepEqual(h.summary.runs, { succeeded: 1, failed: 1, cancelled: 0, cached: 0 });
+  assert.deepEqual(h.summary.runs, { succeeded: 1, failed: 1, cancelled: 0, blocked: 0, cached: 0 });
 
   // Once an event records that failure, last_attempt no longer adds a copy.
   await run('harness.run', { task_id: t.id, driver: 'limited' }).catch(() => {});
@@ -195,7 +195,7 @@ test('task.usage: a project\'s runs and spend, per provider, from the same evide
 
   const u = (await run('task.usage', { project_id: p.id })).data;
   assert.equal(u.tasks, 3);
-  assert.deepEqual(u.runs, { succeeded: 1, failed: 1, cancelled: 0, cached: 0 });
+  assert.deepEqual(u.runs, { succeeded: 1, failed: 1, cancelled: 0, blocked: 0, cached: 0 });
   assert.deepEqual({ calls: u.usage.calls, failed: u.usage.failed, usd: u.usage.usd_reported, unpriced: u.usage.unpriced }, { calls: 3, failed: 2, usd: 0.25, unpriced: 2 });
   assert.deepEqual(Object.keys(u.by_provider).sort(), ['claude', 'limited']);
   assert.deepEqual({ calls: u.by_provider.claude.calls, usd: u.by_provider.claude.usd_reported }, { calls: 1, usd: 0.25 });

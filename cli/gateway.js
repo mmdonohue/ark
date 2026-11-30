@@ -41,6 +41,7 @@ const READ_ACTIONS = Object.freeze([
   'workflow.inspect',
   'approval.queue',
   'vessel.mode',
+  'system.health',
 ]);
 
 // Writes the local owner may make from Mission Control. Each is still a full

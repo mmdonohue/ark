@@ -176,6 +176,7 @@ const ACTION_REGISTRY = {
   'event.approve_workflow':{ capability: 'workflow.approve',  handler: EventActions.approveWorkflow },
   // Fires due occurrences; their work re-enters dispatch() — see actions/SystemActions.js.
   'system.cycle':          { capability: 'system.cycle',     handler: SystemActions.cycle },
+  'system.health':         { capability: 'system.read',      handler: SystemActions.health },
   // What's waiting on the owner — see actions/ApprovalActions.js. A read over
   // existing approvals; review.dismiss is its one write.
   'approval.queue':        { capability: 'approval.read',    handler: ApprovalActions.queue },

@@ -187,6 +187,7 @@ const RANK_REQUIRED = {
   'workflow.launch':  100, // launching, advancing, cancelling a project workflow run — admin/owner only
   'workflow.approve': 100, // approves a run's whole plan; its ungated steps then start without asking again — admin/owner only
   'system.cycle':    100, // fires due occurrences and requests their work — admin/owner only
+  'system.read':     100, // driver reachability and cycle outcomes (system.health) — owner only
   'approval.read':   100, // everything waiting on the owner's approval — owner only
   'review.dismiss':  100, // takes a drift review out of the approval queue — owner only
   'vessel.read':     100, // whether the vessel is quiet (Lamb Mode) and what's still running — owner only
@@ -301,6 +302,7 @@ function _defaultCapabilities(domain, verb, rank = null) {
   }
 
   if (domain === 'system' && verb === 'cycle') caps.push('system.cycle');
+  if (domain === 'system' && verb === 'health') caps.push('system.read');
   if (domain === 'approval' && verb === 'queue') caps.push('approval.read');
   if (domain === 'review' && verb === 'dismiss') caps.push('review.dismiss');
   if (domain === 'vessel') {

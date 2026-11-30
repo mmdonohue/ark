@@ -35,6 +35,7 @@
 //   ark cycle [--dry-run] [--lookback hours]       fire due event occurrences (system.cycle)
 //   ark schedule install|status|remove             the launchd agent that runs ark cycle (cli/schedule.js)
 //   ark approvals                                  approval.queue, one line per item
+//   ark health [--lookback hours]                  system.health: outages vs failures
 //
 // Identity resolves one of two ways:
 //   1. Explicit --user <id> --role <ADMIN|PARTNER|TECH|USER> — a Seravanna-
@@ -131,6 +132,7 @@ const USAGE = [
   "  ark schedule install [--every 15m] [--yes]     run ark cycle on a timer (launchd; asks first)",
   "  ark schedule status | remove [--yes]           is it running, what it last did / turn it off",
   "  ark approvals                                  everything waiting on your approval (approval.queue)",
+  "  ark health [--lookback hours]                  are agents and scheduled work getting through? outages vs real failures",
   "  ark mode                                       is the vessel quiet (Lamb Mode), and what's still running",
   "  ark quiet [--note <why>] [--cancel-running] [--yes]   Lamb Mode on: no background work until you resume",
   "  ark resume [--skip-missed] [--note <why>] [--yes]     Lamb Mode off: shows what would fire, then asks",
@@ -329,6 +331,7 @@ function resolveShorthand(command, positional, opts) {
     case 'ledger':return { action: 'ledger.list',    payload: { limit: opts.limit } };
     case 'cycle': return { action: 'system.cycle',   payload: { dry_run: !!opts.dryRun, wait: true, ...(opts.lookback ? { lookback_hours: opts.lookback } : {}) } };
     case 'approvals': return { action: 'approval.queue', payload: {} };
+    case 'health':    return { action: 'system.health', payload: opts.lookback ? { hours: opts.lookback } : {} };
     case 'mode':      return { action: 'vessel.mode', payload: {} };
     case 'version': return { action: 'runtime.version', payload: {} };
     // Installing checks first, shows what it found and asks (see below).
@@ -538,6 +541,29 @@ async function runQuietResume(command, opts) {
     console.error(`${err.code ? `${err.code}: ` : ''}${err.message}`);
     process.exitCode = 1;
   }
+}
+
+function printHealth(log, { hours, drivers, cycle }) {
+  const ago = iso => (iso ? `${Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000))} min ago` : 'never');
+  log('Agent drivers');
+  if (!drivers.length) log('  (none configured)');
+  for (const d of drivers) {
+    const r = d.reach || {};
+    const outage = r.last_outage_at && (!r.last_ok_at || r.last_outage_at > r.last_ok_at);
+    log(`  ${d.name.padEnd(10)} ${d.available ? 'available' : `unavailable: ${d.reason}`}`
+      + ` · last got through ${ago(r.last_ok_at)}`
+      + (outage ? ` · ${r.last_outage_code === 'NETWORK_UNAVAILABLE' ? 'network' : 'provider'} outage ${ago(r.last_outage_at)}` : ''));
+  }
+  const t = cycle.tally;
+  const o = cycle.blocked_by_outage;
+  log(`Scheduled work, last ${hours}h: ${cycle.occurrences} occurrence(s)${cycle.truncated ? ' (truncated)' : ''}`);
+  log(`  ${['dispatched', 'occurred', 'failed', 'blocked', 'claimed'].filter(k => t[k]).map(k => `${t[k]} ${k}`).join(' · ') || 'nothing ran'}`);
+  if (o.network + o.provider) {
+    log(`  blocked by an outage: ${o.network} network, ${o.provider} provider (real failures: ${t.failed || 0})`);
+    const l = cycle.last_outage;
+    log(`  last outage ${ago(l.at)}: ${l.code || l.category}${l.message ? ` — ${l.message}` : ''}`);
+  }
+  if (cycle.stale_claims) log(`  ${cycle.stale_claims} stale claim(s): started but never settled; not re-run`);
 }
 
 const APPROVAL_LABEL = {
@@ -1130,6 +1156,8 @@ async function main() {
       printMode(realLog, result.data);
     } else if (command === 'approvals') {
       printApprovals(realLog, result.data);
+    } else if (command === 'health') {
+      printHealth(realLog, result.data);
     } else if (command === 'version') {
       const v = result.data;
       realLog(`ark ${v.version}${v.build ? ` (${v.build})` : ''}${v.channel ? ` · ${v.channel}` : ''} · ${v.install} install`);
