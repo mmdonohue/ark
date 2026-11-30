@@ -18,7 +18,9 @@
 // and workspace.recover refuses while that pid is alive — so a crash leaves
 // a recoverable record, not a workspace someone can delete mid-run.
 
+const fs = require('fs');
 const os = require('os');
+const path = require('path');
 const crypto = require('crypto');
 const Packet = require('../core/Packet');
 const vesselMode = require('../utils/vesselMode');
@@ -62,14 +64,14 @@ function _argv(argv) {
 // repository lock may be busy with another workspace's provision/cleanup for
 // a moment, so retry briefly; past that, the claim stays and
 // workspace.recover clears it.
-async function _release(ctx, id, common, claim) {
+async function _release(ctx, id, common, claim, preserve = false) {
   for (let i = 1; ; i++) {
     try {
       return await worktree.withRepoLock(common, async () => {
         const fresh = await W.load(ctx, id);
         const cur = fresh.get('context');
         if (cur.state === 'running' && cur.exec?.pid === claim.pid && cur.exec?.started_at === claim.started_at) {
-          await W.save(fresh, { state: 'ready', exec: null });
+          await W.save(fresh, { state: preserve ? 'preserved' : 'ready', exec: null });
         }
       });
     } catch (err) {
@@ -77,6 +79,12 @@ async function _release(ctx, id, common, claim) {
       await new Promise(r => setTimeout(r, 100));
     }
   }
+}
+
+function _scrubLinks(root) {
+  const links = worktree.escapingLinks(root);
+  for (const l of links) fs.unlinkSync(path.join(root, l.path));
+  return links;
 }
 
 async function exec(ctx, payload, packet) {
@@ -116,29 +124,37 @@ async function exec(ctx, payload, packet) {
   if (!live.has(key)) live.set(key, new Set());
   live.get(key).add(ac);
   liveIds.add(a.id);
-  let result, error, releaseError = null;
+  let result, error, releaseError = null, removedLinks = [];
   try {
     result = await sandbox.exec({ image: policy.image, workspace: c.path, workspace_id: a.id, argv, timeout_ms: timeout, signal: ac.signal });
   } catch (err) {
     error = err;
   } finally {
     live.get(key).delete(ac);
+    // Before anything else can read the tree, and whatever happened to the
+    // command (it may have run partly before a failure or a cancel): remove
+    // links pointing outside the workspace, so the host-side agent's file
+    // tools can't follow them to host files. If that fails, the workspace is
+    // preserved, so nothing reads it until the owner looks.
+    try { removedLinks = _scrubLinks(c.path); } catch (err) { removedLinks = { error: err.message }; }
     liveIds.delete(a.id);
     // The command already ran: a failed release must not swallow its result
     // or its audit event. The claim stays; workspace.recover clears it (this
     // process no longer counts it as live).
-    try { await _release(ctx, a.id, c.common, claim); } catch (err) { releaseError = err; }
+    try { await _release(ctx, a.id, c.common, claim, !!removedLinks.error); } catch (err) { releaseError = err; }
   }
 
   const released = releaseError ? { claim_released: false, release_error: releaseError.message } : { claim_released: true };
   const removal = result && 'container_removed' in result ? { container_removed: result.container_removed, ...(result.container ? { container: result.container } : {}) } : {};
+  const links = removedLinks.length || removedLinks.error ? { removed_links: removedLinks } : {};
+  if (result) result.removed_links = removedLinks;
   const detail = error
-    ? { argv, code: error.code || 'ERROR', message: error.message, ...released }
+    ? { argv, code: error.code || 'ERROR', message: error.message, ...links, ...released }
     : { argv, exit_code: result.exit_code, signal: result.signal, timed_out: result.timed_out, cancelled: result.cancelled,
         duration_ms: result.duration_ms, image: policy.image,
         stdout: { bytes: result.stdout.bytes, truncated: result.stdout.truncated, sha256: sha(result.stdout.text) },
         stderr: { bytes: result.stderr.bytes, truncated: result.stderr.truncated, sha256: sha(result.stderr.text) },
-        ...removal, ...released,
+        ...removal, ...links, ...released,
         ...(ctx.delegation ? { delegation: ctx.delegation } : {}) };
   await W.event(ctx, a, error ? 'exec_failed' : 'exec', detail);
   if (releaseError) packet.log.push(`sandbox.exec → ${a.id}: claim not released (${releaseError.message}); run workspace.recover`);

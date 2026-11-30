@@ -69,6 +69,10 @@ const READ_ONLY_CAPS = ['repo.read', 'code.review', 'report.write'];
 // What the agent can actually do there is the task's grant, enforced by
 // the callback in HarnessActions — these only say the driver can carry it.
 const ARK_CAPS = ['artifact.read', 'ledger.read', 'task.propose'];
+// req.mode 'workspace_write': file tools may edit inside cwd (an approved
+// worktree) and nothing else. Commands still never run here; the agent runs
+// them through sandbox.exec on the MCP tool.
+const WRITE_CAPS = ['repo.write'];
 const MCP_SERVER = 'ark';
 const MCP_TOOL = 'ark_dispatch';
 
@@ -80,21 +84,28 @@ const KINDS = {
   'claude-code': {
     capabilities: [...READ_ONLY_CAPS, ...ARK_CAPS],
     mcpConfig: (m) => ({ mcpServers: { [MCP_SERVER]: { type: 'stdio', command: m.command, args: m.args, env: m.env } } }),
-    // --restricted drops code-running tools and confines file tools to cwd;
-    // --tools narrows further to read-only; dontAsk denies anything else
+    // --restricted drops code-running tools and WebFetch, ignores settings
+    // files, and confines file tools to cwd; --tools narrows to read-only
+    // (plus Edit/Write in workspace_write); dontAsk denies anything else
     // instead of waiting on a prompt nobody will answer.
     build(req, spec) {
+      const write = req.mode === 'workspace_write';
       const args = [
         '-p',
         '--restricted', '--strict-mcp-config',
-        '--tools', 'Read,Grep,Glob',
+        '--tools', write ? 'Read,Grep,Glob,Edit,Write' : 'Read,Grep,Glob',
+        // A second layer only: worktree.inspect refuses a changed pointer
+        // before any git runs, whoever changed it.
+        ...(write ? ['--disallowedTools', 'Edit(.git)', 'Write(.git)'] : []),
         '--permission-mode', 'dontAsk',
         '--output-format', 'json',
         '--no-session-persistence',
       ];
       if (spec.limits?.max_budget_usd) args.push('--max-budget-usd', String(spec.limits.max_budget_usd));
       if (req.model || spec.model) args.push('--model', req.model || spec.model);
-      if (req.mcpConfigPath) args.push('--mcp-config', req.mcpConfigPath, '--allowedTools', `mcp__${MCP_SERVER}__${MCP_TOOL}`);
+      const allowed = [...(write ? ['Edit', 'Write'] : []), ...(req.mcpConfigPath ? [`mcp__${MCP_SERVER}__${MCP_TOOL}`] : [])];
+      if (req.mcpConfigPath) args.push('--mcp-config', req.mcpConfigPath);
+      if (allowed.length) args.push('--allowedTools', allowed.join(','));
       return { args, stdin: req.prompt };
     },
     parse({ stdout, stderr, exitCode }) {
@@ -128,11 +139,20 @@ const KINDS = {
   copilot: {
     capabilities: [...READ_ONLY_CAPS, ...ARK_CAPS],
     mcpConfig: (m) => ({ mcpServers: { [MCP_SERVER]: { type: 'local', command: m.command, args: m.args, env: m.env, tools: [MCP_TOOL] } } }),
+    // workspace_write: the edit tools (edit, create, apply_patch, as named
+    // in 1.0.106's session logs) become visible, and writes are approved only
+    // under cwd. A worktree's .git pointer file is denied outright (deny
+    // beats allow). Paths stay confined to cwd, without the temp dir.
     build(req, spec) {
+      const write = req.mode === 'workspace_write';
+      const tools = ['view', 'grep', 'glob', ...(write ? ['edit', 'create', 'apply_patch'] : []), ...(req.mcpConfigPath ? [`${MCP_SERVER}-${MCP_TOOL}`] : [])];
       const args = [
         '--output-format', 'json',
-        `--available-tools=view,grep,glob${req.mcpConfigPath ? `,${MCP_SERVER}-${MCP_TOOL}` : ''}`,
-        '--deny-tool=write', '--deny-tool=shell', '--deny-tool=memory',
+        `--available-tools=${tools.join(',')}`,
+        ...(write
+          ? [`--allow-tool=write(${path.join(req.cwd, '**')})`, '--deny-tool=write(.git)', '--disallow-temp-dir']
+          : ['--deny-tool=write']),
+        '--deny-tool=shell', '--deny-tool=memory', '--deny-tool=url',
         '--disable-builtin-mcps', '--no-custom-instructions', '--no-ask-user',
         '--no-auto-update', '--no-color', '--log-level', 'none',
       ];
@@ -254,7 +274,10 @@ class HarnessAdapter {
       : this.drivers.map(d => ({ name: d.name, d, model: req.model }));
     const unknown = plan.filter(p => !p.d).map(p => `"${p.name}"`);
     if (unknown.length) throw new HarnessError('HARNESS_UNAVAILABLE', `no driver named ${unknown.join(', ')}`, { attempts: [] });
-    plan = plan.filter(({ d }) => required.every(c => KINDS[d.kind].capabilities.includes(c)));
+    // repo.write exists only in workspace_write mode, so a read-only request
+    // can never be planned onto a driver as writable.
+    const offered = d => [...KINDS[d.kind].capabilities, ...(req.mode === 'workspace_write' ? WRITE_CAPS : [])];
+    plan = plan.filter(({ d }) => required.every(c => offered(d).includes(c)));
     if (!plan.length) {
       throw new HarnessError('CAPABILITY_MISSING', `no configured driver offers: ${required.join(', ')}`, { attempts: [] });
     }
