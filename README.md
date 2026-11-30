@@ -368,3 +368,23 @@ settles on its own; `wait: true` (what `ark cycle` sends) holds the response
 until it all settles. `ark serve` finishes running work before it exits. A claim
 still `claimed` an hour after it started is shown as stale in the Upcoming
 panel — it never re-runs on its own.
+
+**Outages are not failures.** A run is recorded as `blocked`, with
+`category: "network"` or `"provider"`, rather than `failed` when:
+- this machine can't reach a service (DNS, refused or reset connections,
+  `fetch failed`), or
+- the service answers with an outage (5xx, overloaded, unavailable).
+
+This applies to the cycle's occurrence, the task's `last_attempt`, its
+`task.run_blocked` history and the watch check. The task stays approved, and
+its next due occurrence runs it again. A network outage never fails over to
+the next driver, since they all share this machine's connection, and it puts
+no driver on cooldown. A provider outage fails over, because another
+provider may be up.
+
+`ark health` (`system.health`, read-only, owner only) shows:
+- each driver's availability, and when it last got through
+- its most recent outage
+- the last 24 h of scheduled work, with outage-blocked occurrences counted
+  apart from real failures
+- stale claims
