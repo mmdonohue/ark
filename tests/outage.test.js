@@ -34,6 +34,7 @@ const out = o => { console.log(JSON.stringify(o)); process.exit(o.is_error ? 1 :
 process.stdin.resume(); process.stdin.on('end', () => {
   if (mode === 'network') out({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: TypeError: fetch failed (getaddrinfo ENOTFOUND api.anthropic.com)' });
   if (mode === 'provider') out({ type: 'result', subtype: 'success', is_error: true, api_error_status: 529, result: 'API Error: 529 Overloaded' });
+  if (mode === 'hang') return setTimeout(() => {}, 60000);
   if (mode === 'broken') out({ type: 'result', subtype: 'success', is_error: true, result: 'The agent could not complete the task' });
   out({ type: 'result', subtype: 'success', is_error: false, result: 'all good', total_cost_usd: 0, modelUsage: {} });
 });
@@ -69,11 +70,23 @@ test('classification: outages are told apart from real failures, without false p
     assert.equal(classifyText(t, 1).code, 'PROVIDER_ERROR', t);
   }
   assert.equal(classifyText('usage limit reached', 1).code, 'RATE_LIMITED');
+
+  // The provider's own answer wins over a network word anywhere in the text,
+  // and only the CLI's own error line can make it an outage, never the
+  // agent's work further down.
+  assert.equal(classifyText('401 unauthorized: token expired (then fetch failed on retry)', 1).code, 'AUTH_FAILED');
+  assert.equal(classifyText('rate limit reached; ECONNRESET while retrying', 1).code, 'RATE_LIMITED');
+  assert.equal(classifyText('Tests failed\n  Error: read ECONNRESET\n    at Socket.onread', 1).code, 'PROVIDER_ERROR');
+  assert.equal(classifyText('The agent stopped\n> curl: (6) Could not resolve host: example.test', 1).code, 'PROVIDER_ERROR');
+  assert.equal(classifyText('Build broke\nupstream returned status 503', 1).code, 'PROVIDER_ERROR');
+  const quoted = KINDS['claude-code'].parse({ stdout: JSON.stringify({ is_error: true, result: 'Could not finish: npm test failed\nFetchError: fetch failed\n  at test/api.test.js:12' }), stderr: '', exitCode: 1 });
+  assert.equal(quoted.code, 'PROVIDER_ERROR');
   const p = KINDS['claude-code'].parse({ stdout: JSON.stringify({ is_error: true, api_error_status: 503, result: 'unavailable' }), stderr: '', exitCode: 1 });
   assert.equal(p.code, 'PROVIDER_UNAVAILABLE');
 
-  assert.equal(outageOf(Object.assign(new Error('fetch failed'), { code: 'ACTION_ERROR' })), 'network', 'a sync push to Supabase');
-  assert.equal(outageOf({ code: 'PROVIDER_ERROR', message: 'fetch failed' }), null, 'a known code wins over its message');
+  assert.equal(outageOf(Object.assign(new Error('fetch failed'), { code: 'ACTION_ERROR' })), null, 'a message alone is never an outage');
+  assert.equal(outageOf({ code: 'NETWORK_UNAVAILABLE', message: 'x' }), 'network');
+  assert.equal(outageOf({ code: 'PROVIDER_ERROR', message: 'fetch failed' }), null);
   assert.equal(outageOf({ category: 'provider', message: 'x' }), 'provider');
   assert.equal(outageOf(new Error('validation failed')), null);
 });
@@ -101,6 +114,18 @@ test('adapter: a network outage does not fail over or cool the driver down; a pr
   await h.run(req);
   const after = (await h.describe())[0].reach;
   assert.ok(after.last_ok_at >= after.last_outage_at, 'the driver got through again');
+});
+
+test('reachability: a timeout is neither "got through" nor an outage', async () => {
+  const h = new HarnessAdapter({ drivers: [{ name: 'claude', kind: 'claude-code', bin: CLAUDE, limits: { timeout_ms: 300 } }], failover: false, allowed_roots: [TMP] });
+  mode('hang');
+  const err = await h.run({ prompt: 'p', cwd: TMP, required_capabilities: ['repo.read'] }).then(() => null, e => e);
+  assert.equal(err.code, 'TIMEOUT');
+  assert.equal((await h.describe())[0].reach, null, 'nothing proved the provider answered');
+
+  mode('broken');
+  await h.run({ prompt: 'p', cwd: TMP, required_capabilities: ['repo.read'] }).catch(() => {});
+  assert.ok((await h.describe())[0].reach.last_ok_at, 'an error answer still proves it got through');
 });
 
 async function scheduledTask(title, drivers = ['claude', 'copilot']) {
@@ -137,6 +162,20 @@ test('cycle and task: an outage is blocked with its category; a real failure is 
   const r2 = occurrence(await run('system.cycle', { wait: true }), ev2.id);
   assert.equal(r2.outcome, 'failed', 'a real failure is not an outage');
   assert.equal(r2.error.category, undefined);
+});
+
+test('cycle: a real failure whose message merely sounds like an outage is still failed', async () => {
+  const { ACTION_REGISTRY } = require('../core/dispatch');
+  const { ev } = await scheduledTask('sounds like an outage');
+  const real = ACTION_REGISTRY['harness.run'].handler;
+  ACTION_REGISTRY['harness.run'].handler = async () => { throw new Error('step check failed: upstream returned status 500, unable to connect to fixture'); };
+  try {
+    const r = occurrence(await run('system.cycle', { wait: true }), ev.id);
+    assert.equal(r.outcome, 'failed');
+    assert.equal(r.error.category, undefined);
+  } finally {
+    ACTION_REGISTRY['harness.run'].handler = real;
+  }
 });
 
 test('system.health: per-driver reachability and outage-blocked work, owner only', async () => {

@@ -55,6 +55,9 @@ const AUTH_COOLDOWN_MS = 60 * 60 * 1000;
 // does fail over; another provider may well be up.
 const FAILOVER_CODES = new Set(['HARNESS_UNAVAILABLE', 'LIMIT_REACHED', 'RATE_LIMITED', 'AUTH_FAILED', 'BUDGET_EXCEEDED', 'PROVIDER_ERROR', 'PROVIDER_UNAVAILABLE']);
 const { NETWORK_TEXT, PROVIDER_TEXT, categoryOf, isOutage } = require('../utils/outage');
+// Codes that prove the provider answered (reachability's "got through").
+// TIMEOUT, CANCELLED and HARNESS_UNAVAILABLE prove nothing either way.
+const ANSWERED_CODES = new Set(['RATE_LIMITED', 'AUTH_FAILED', 'BUDGET_EXCEEDED', 'PROVIDER_ERROR']);
 
 // The child gets PATH/HOME and little else — the backend's env carries
 // Supabase/Stripe/OpenRouter secrets that a harness has no business seeing.
@@ -191,16 +194,23 @@ const KINDS = {
   },
 };
 
+// Rate limit and auth come first: they're the provider's own answer, and they
+// set cooldowns. Network and provider outages are judged only from the CLI's
+// own error line (the first one), never from the rest of the output, which
+// can include the agent's work: a test that hit ECONNRESET, a quoted log
+// line. Reading those as an outage would turn a real failure into
+// "blocked" and skip failover.
 function classifyText(text, exitCode) {
   const t = String(text || '');
-  if (NETWORK_TEXT.test(t)) return { ok: false, code: 'NETWORK_UNAVAILABLE', message: firstLine(t) };
+  const head = firstLine(t);
   if (/usage limit|rate.?limit|limit reached|hit your limit|quota|too many requests|\b429\b|premium requests/i.test(t)) {
     return { ok: false, code: 'RATE_LIMITED', message: firstLine(t), retry_at: parseReset(t) };
   }
   if (/not logged in|login required|unauthori[sz]ed|authenticat|\b401\b|\b403\b/i.test(t)) {
     return { ok: false, code: 'AUTH_FAILED', message: firstLine(t) };
   }
-  if (PROVIDER_TEXT.test(t)) return { ok: false, code: 'PROVIDER_UNAVAILABLE', message: firstLine(t) };
+  if (NETWORK_TEXT.test(head)) return { ok: false, code: 'NETWORK_UNAVAILABLE', message: head };
+  if (PROVIDER_TEXT.test(head)) return { ok: false, code: 'PROVIDER_UNAVAILABLE', message: head };
   return { ok: false, code: 'PROVIDER_ERROR', message: firstLine(t) || `exit ${exitCode}` };
 }
 
@@ -349,10 +359,12 @@ class HarnessAdapter {
       this._setCooldown(d, Date.now() + AUTH_COOLDOWN_MS);
     }
     // Reachability, for status: when this driver last got through, and the
-    // last outage. An outage sets no cooldown; it's not the driver's fault,
-    // and the next run should try again.
-    if (parsed.ok || !isOutage(parsed.code)) this._setReach(d, { last_ok_at: new Date().toISOString() });
-    else this._setReach(d, { last_outage_at: new Date().toISOString(), last_outage_code: parsed.code, last_outage_message: parsed.message || null });
+    // last outage. "Got through" only when the provider demonstrably
+    // answered: a success, or an answer that is itself an error (rate
+    // limit, auth, budget, the agent's own failure). An outage sets no
+    // cooldown; it's not the driver's fault, and the next run should retry.
+    if (parsed.ok || ANSWERED_CODES.has(parsed.code)) this._setReach(d, { last_ok_at: new Date().toISOString() });
+    else if (isOutage(parsed.code)) this._setReach(d, { last_outage_at: new Date().toISOString(), last_outage_code: parsed.code, last_outage_message: parsed.message || null });
     return { ...parsed, version: probe.version };
   }
 

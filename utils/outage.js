@@ -24,17 +24,16 @@ const categoryOf = code => CATEGORIES[code] || 'agent';
 const isOutage = code => OUTAGES.has(categoryOf(code));
 
 // For any thrown error: its outage category ('network' | 'provider'), or
-// null when it is a real failure. A harness error carries its category; any
-// other error is judged by its code, then its message (a sync push to
-// Supabase fails as a plain "fetch failed").
+// null when it is a real failure. Only an explicit category or a known
+// outage code counts. A message never does: an unrelated failure that
+// mentions "status 500" or "unable to connect" must stay a failure, since a
+// cycle occurrence settled as blocked is not replayed. The message patterns
+// above are for the harness, which reads them only from a CLI's own error
+// line.
 function outageOf(err) {
   if (!err) return null;
   if (OUTAGES.has(err.category)) return err.category;
-  if (err.code && CATEGORIES[err.code]) return isOutage(err.code) ? categoryOf(err.code) : null;
-  const text = `${err.code || ''} ${err.message || err}`;
-  if (NETWORK_TEXT.test(text)) return 'network';
-  if (PROVIDER_TEXT.test(text)) return 'provider';
-  return null;
+  return err.code && isOutage(err.code) ? categoryOf(err.code) : null;
 }
 
 module.exports = { NETWORK_TEXT, PROVIDER_TEXT, categoryOf, isOutage, outageOf };

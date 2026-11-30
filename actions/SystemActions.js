@@ -158,7 +158,8 @@ async function _finish(ctx, { id, claimCtx, ref, base }) {
       outcome = 'dispatched';
     } catch (err) {
       // 4xx = the work refused to start (not ready, not found, not allowed);
-      // a network or provider outage = it couldn't reach what it needs. Both
+      // a network or provider outage (by its category or code, never its
+      // message) = it couldn't reach what it needs. Both
       // are blocked, not failed: nothing about the work itself went wrong.
       // The claim stays settled either way (at most once); the work's own
       // task is untouched and runs on its next due occurrence.
