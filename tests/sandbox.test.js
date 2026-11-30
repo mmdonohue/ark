@@ -96,6 +96,11 @@ if (process.argv.includes('--version')) { console.log('copilot 1.0.106'); proces
 fs.writeFileSync(path.join(S, 'copilot-args.json'), JSON.stringify(process.argv.slice(2)));
 let input = ''; process.stdin.on('data', d => input += d); process.stdin.on('end', async () => {
   const mode = fs.existsSync(path.join(S, 'copilot-mode.txt')) ? fs.readFileSync(path.join(S, 'copilot-mode.txt'), 'utf8').trim() : 'normal';
+  if (mode === 'offline') {
+    console.log(JSON.stringify({ type: 'session.error', data: { message: 'TypeError: fetch failed (getaddrinfo ENOTFOUND api.githubcopilot.com)' } }));
+    console.log(JSON.stringify({ type: 'result', exitCode: 1 }));
+    process.exit(1);
+  }
   const cfg = JSON.parse(fs.readFileSync(process.argv.find(a => a.startsWith('--additional-mcp-config=@')).slice('--additional-mcp-config=@'.length), 'utf8'));
   const env = cfg.mcpServers.ark.env;
   const workspace_id = /"workspace_id": "([^"]+)"/.exec(input)[1];
@@ -492,6 +497,19 @@ test('links are scrubbed even when the command fails or is cancelled', async () 
   const failed = events.filter(e => e.event_type === 'workspace.exec_failed').map(e => (typeof e.payload === 'string' ? JSON.parse(e.payload) : e.payload)).pop();
   assert.deepEqual(failed.removed_links, [{ path: 'leak2', target: '/etc/hosts' }]);
   assert.equal((await state(w.id)).state, 'ready');
+});
+
+test('a writable run that cannot reach its provider is blocked, not failed, and releases its workspace', async () => {
+  copilotMode('offline');
+  const { t, w } = await workspace('offline agent', { drivers: ['copilot'] });
+  await assert.rejects(agent(t, w), e => e.code === 'NETWORK_UNAVAILABLE' && e.category === 'network');
+  const la = (await Artifact.findById(t.id, OWNER)).get('context').last_attempt;
+  assert.equal(la.status, 'blocked');
+  assert.equal(la.category, 'network');
+  const c = await state(w.id);
+  assert.equal(c.agent_run, null);
+  assert.equal(c.state, 'ready');
+  copilotMode('normal');
 });
 
 test('the adapter refuses mount paths that would change the volume spec', async () => {

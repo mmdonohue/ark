@@ -383,15 +383,17 @@ async function _runWorkspace(ctx, payload, packet, task, tctx) {
       if (!(err instanceof HarnessError)) throw err;
       const attempts = (err.attempts || []).map(a => usage.fromHarness(a));
       attempts.forEach(usage.record);
-      const outcome = err.code === 'CANCELLED' ? 'cancelled' : 'failed';
+      // An outage blocked the run; any edits it made stay in the worktree.
+      const category = err.category || categoryOf(err.code);
+      const outcome = err.code === 'CANCELLED' ? 'cancelled' : isOutage(err.code) ? 'blocked' : 'failed';
       integrity = _workspaceIntegrity(wc, pointer);
       const endedAt = new Date().toISOString();
       await _patchTask(task, { last_attempt: { status: outcome, run_key: runKey, workspace_id: ws.id, started_at: startedAt, ended_at: endedAt,
-        code: err.code, message: err.message, attempts: err.attempts, ark_calls: arkCalls, workspace: integrity } });
+        code: err.code, category, message: err.message, attempts: err.attempts, ark_calls: arkCalls, workspace: integrity } });
       await _runEvent(ctx, packet, task_id, outcome, { run_key: runKey, workspace_id: ws.id, started_at: startedAt, ended_at: endedAt,
-        code: err.code, message: err.message, attempts, ark_calls: arkCalls.length, workspace: integrity }, ws.id);
-      packet.log.push(`harness.run → ${task_id} (workspace) ${err.code}: ${err.message}`);
-      throw _fail(err.code, err.message, err.code === 'CAPABILITY_MISSING' ? 422 : 503, { attempts: err.attempts });
+        code: err.code, category, message: err.message, attempts, ark_calls: arkCalls.length, workspace: integrity }, ws.id);
+      packet.log.push(`harness.run → ${task_id} (workspace) ${outcome === 'blocked' ? `blocked (${category} outage)` : err.code}: ${err.message}`);
+      throw _fail(err.code, err.message, err.code === 'CAPABILITY_MISSING' ? 422 : 503, { attempts: err.attempts, category });
     }
 
     const attempts = result.attempts.map(a => usage.fromHarness(a, a.ok ? result.model : null));
