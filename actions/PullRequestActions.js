@@ -13,8 +13,9 @@
 //
 // Idempotent across failures (#39): the workspace records the publication
 // (committed → pushed → opened) before each network step, so a retry after
-// an outage resumes where it stopped, and an existing PR for the branch is
-// found and recorded rather than opened twice. A workspace publishes one
+// an outage resumes where it stopped, and an existing open PR for the branch
+// is found and recorded rather than opened twice. A push that fails for good
+// (not an outage) undoes the claim, since nothing left the host. A workspace publishes one
 // review; after that it is 'published' and takes no more agent runs or
 // sandbox commands.
 //
@@ -90,6 +91,31 @@ function _body(payload, task, review, ws) {
   ].join('\n');
 }
 
+// The commit exists, holds exactly this tree, and sits on the approved base.
+function _commitFits(cur, commit, tree) {
+  try {
+    const [self, ...parents] = worktree.git(cur.repo, ['rev-list', '--parents', '-n', '1', commit]).trim().split(' ');
+    return self === commit && parents.length === 1 && parents[0] === cur.base_sha
+      && worktree.git(cur.repo, ['rev-parse', `${commit}^{tree}`]).trim() === tree;
+  } catch { return false; }
+}
+
+// Push failures that a retry can get past; the publication is kept for it.
+const RESUMABLE = new Set(['NETWORK_UNAVAILABLE', 'PROVIDER_UNAVAILABLE', 'TIMEOUT']);
+
+// Back to 'ready' with no publication, only while the record still holds
+// this unpushed commit. The commit object stays in the repository unused.
+async function _abandon(ctx, common, id, pub, err) {
+  await worktree.withRepoLock(common, async () => {
+    const a = await W().load(ctx, id);
+    const cur = a.get('context');
+    if (cur.publication?.commit !== pub.commit || cur.publication.state !== 'committed') return;
+    const failure = { review_id: pub.review_id, commit: pub.commit, code: err.code, message: err.message, at: now() };
+    await W().save(a, { state: 'ready', publication: null, last_publish_failure: failure });
+    await W().event(ctx, a, 'publish_failed', failure);
+  });
+}
+
 async function _savePublication(ctx, id, publication, type, detail) {
   const a = await W().load(ctx, id);
   await W().save(a, { publication });
@@ -162,10 +188,21 @@ async function openPr(ctx, payload, packet) {
       }
       return prior;
     }
-    const who = _identity(gh);
-    const commit = worktree.git(cur.repo, ['commit-tree', tree, '-p', cur.base_sha, '-m', title,
-      '-m', `ARK-Task: ${task.id}\nARK-Review: ${review.id}`], { extraEnv: {
-      GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email } }).trim();
+    // A push that failed may still have landed (the remote took the ref, then
+    // the connection dropped). So a retry pushes the very same commit: the
+    // abandoned one if it still fits, and otherwise a commit dated by the
+    // review, which rebuilds to the same SHA.
+    const prev = cur.last_publish_failure;
+    let commit = prev?.commit && prev.review_id === review.id && _commitFits(cur, prev.commit, tree) ? prev.commit : null;
+    if (!commit) {
+      const who = _identity(gh);
+      const at = Date.parse(m.ended_at || review.get('created_at') || '');
+      const date = `@${Math.floor((Number.isFinite(at) ? at : Date.now()) / 1000)} +0000`;
+      commit = worktree.git(cur.repo, ['commit-tree', tree, '-p', cur.base_sha, '-m', title,
+        '-m', `ARK-Task: ${task.id}\nARK-Review: ${review.id}`], { extraEnv: {
+        GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email,
+        GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } }).trim();
+    }
     const publication = { review_id: review.id, repo: target, branch: cur.branch, base, tree, commit, title, state: 'committed', committed_at: now() };
     await W().save(fresh, { state: 'published', publication });
     await W().event(ctx, fresh, 'committed', { review_id: review.id, repo: target, branch: cur.branch, commit, tree });
@@ -174,7 +211,16 @@ async function openPr(ctx, payload, packet) {
   const cached = pub.state === 'opened';
 
   if (pub.state === 'committed') {
-    _push(gh, wc.repo, target, pub.commit, pub.branch);
+    try {
+      _push(gh, wc.repo, target, pub.commit, pub.branch);
+    } catch (err) {
+      // An outage or timeout may be retried as is. Anything else (a branch
+      // holding other work, auth, a bad remote) won't fix itself, and nothing
+      // has left this host: undo the claim so the workspace isn't stuck.
+      // (If the undo itself can't run, the next call fails the same way and tries again.)
+      if (!RESUMABLE.has(err.code)) await _abandon(ctx, wc.common, ws.id, pub, err).catch(() => {});
+      throw err;
+    }
     pub = { ...pub, state: 'pushed', pushed_at: now() };
     await _savePublication(ctx, ws.id, pub, 'pushed', { repo: target, branch: pub.branch, commit: pub.commit });
   }

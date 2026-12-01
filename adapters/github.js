@@ -98,9 +98,10 @@ class GitHubAdapter {
     return this._api(['--method', 'POST', p, '-f', `title=${title}`, '-f', `head=${head}`, '-f', `base=${base}`, '-f', `body=${body}`, '-F', 'draft=true']);
   }
 
-  // The PR (any state) whose head is this branch of the same repository.
+  // The open PR whose head is this branch of the same repository. A closed
+  // or merged one doesn't count: it isn't the PR being asked for.
   async findPull({ owner, name, branch }) {
-    const list = await this.get(['repos', owner, name, 'pulls'], { head: `${owner}:${branch}`, state: 'all', per_page: 5 });
+    const list = await this.get(['repos', owner, name, 'pulls'], { head: `${owner}:${branch}`, state: 'open', per_page: 5 });
     return Array.isArray(list) && list.length ? list[0] : null;
   }
 
