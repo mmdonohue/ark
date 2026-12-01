@@ -408,3 +408,31 @@ GitHub.
   above. Auth failures and rate limits are not outages.
 - **Config:** `github: { bin, timeout_ms }` in the host config. The defaults
   are `gh` on `PATH` and 20 s.
+
+### Opening a pull request
+
+`github.open_pr { review_id, title?, body? }` turns an implementation review
+(from a writable agent run) into a **draft** PR. Only the foreground owner can
+call it: agents, cycles and task grants can't reach it, and Lamb Mode holds
+it unless overridden.
+
+- **What ships is what was reviewed:**
+  - The agent run records the worktree's content tree, new files included.
+  - `open_pr` refuses (`REVIEW_STALE`) unless the worktree still has exactly
+    that tree.
+  - It then commits that tree on the approved base. The commit has your git
+    identity, or `github.author`, plus `ARK-Task` and `ARK-Review` trailers.
+  - The worktree itself isn't touched.
+- **Where it goes:**
+  - The commit is pushed to the workspace's `ark/task-*` branch on the
+    repository's github.com remote (`repository.update { remote }`). This is
+    never a force push.
+  - The draft PR is opened against the repository's default branch.
+  - Both steps use `gh`'s login, so ARK holds no token.
+- **Retries:** the workspace records each step (`committed` → `pushed` →
+  `opened`) before taking the next. A retry after an outage resumes where it
+  stopped, and an existing PR for the branch is found rather than opened
+  twice. Network and provider failures are outages under the rules above.
+- **One review per workspace:** a workspace publishes one review. After that
+  it is `published` and takes no more agent runs or sandbox commands; the
+  task records `pull_request`.

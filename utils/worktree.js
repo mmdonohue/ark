@@ -6,7 +6,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { getManifest } = require('../core/bootstrap');
 
-const fail = (code, message, status = 409) => Object.assign(new Error(message), { code, status });
+const fail = (code, message, status = 409, extra = {}) => Object.assign(new Error(message), { code, status, ...extra });
 const inside = (root, p) => p === root || p.startsWith(root + path.sep);
 
 function config() {
@@ -29,8 +29,12 @@ function config() {
   return { root, roots };
 }
 
-function git(repo, args, { allowNoMatch = false } = {}) {
+// extraEnv: added under the fixed environment (GIT_INDEX_FILE, author
+// identity); it can't replace the config isolation. timeout: ms, for calls
+// that reach the network.
+function git(repo, args, { allowNoMatch = false, extraEnv = {}, timeout = 0 } = {}) {
   const env = {
+    ...extraEnv,
     PATH: process.env.PATH || '/usr/bin:/bin',
     HOME: os.homedir(),
     LANG: 'C',
@@ -41,10 +45,29 @@ function git(repo, args, { allowNoMatch = false } = {}) {
   };
   try {
     return execFileSync('git', ['-C', repo, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args],
-      { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });
+      { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024, ...(timeout ? { timeout, killSignal: 'SIGKILL' } : {}) });
   } catch (err) {
     if (allowNoMatch && err.status === 1) return '';
-    throw fail('WORKSPACE_GIT_FAILED', `Git ${args[0]} failed: ${String(err.stderr || err.message).trim()}`, 422);
+    const verb = args.find(a => !a.startsWith('-') && !a.includes('=')) || args[0];
+    throw fail('WORKSPACE_GIT_FAILED', `Git ${verb} failed: ${String(err.stderr || err.message).trim()}`, 422,
+      { stderr: String(err.stderr || ''), timed_out: err.signal === 'SIGKILL' });
+  }
+}
+
+// The tree object of everything in the worktree, untracked files included
+// (ignored files excluded), built in a throwaway index so the worktree's own
+// index and files are untouched. The same tree means the same content, and a
+// commit of this tree is exactly what was hashed.
+function contentTree(info) {
+  assertPointer(info);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-index-'));
+  const extraEnv = { GIT_INDEX_FILE: path.join(dir, 'index') };
+  try {
+    git(info.path, ['read-tree', info.base_sha], { extraEnv });
+    git(info.path, ['add', '-A', '--', '.'], { extraEnv });
+    return git(info.path, ['write-tree'], { extraEnv }).trim();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -197,4 +220,4 @@ function pointerHash(worktreePath) {
   return require('crypto').createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 }
 
-module.exports = { config, git, resolveRepository, verifyBase, inspect, assertPointer, withRepoLock, escapingLinks, pointerHash };
+module.exports = { config, git, resolveRepository, verifyBase, inspect, assertPointer, contentTree, withRepoLock, escapingLinks, pointerHash };

@@ -449,7 +449,7 @@ async function _runWorkspace(ctx, payload, packet, task, tctx) {
 function _workspaceIntegrity(wc, pointer) {
   const worktree = require('../utils/worktree');
   const tampered = [];
-  let observed = null, changed = [], diffHash = null;
+  let observed = null, changed = [], diffHash = null, tree = null;
   // The pointer first: if it changed, no git may run in the worktree at all
   // (inspect also refuses a pointer that doesn't lead back to this repo).
   if (worktree.pointerHash(wc.path) !== pointer) tampered.push('git_pointer_changed');
@@ -470,8 +470,11 @@ function _workspaceIntegrity(wc, pointer) {
     const status = worktree.git(wc.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all']);
     changed = status.split('\0').filter(Boolean).map(e => e.slice(3));
     diffHash = crypto.createHash('sha256').update(worktree.git(wc.path, ['diff', '--binary', wc.base_sha])).digest('hex');
+    // diff_hash covers tracked files only; tree covers new files too, and is
+    // what github.open_pr commits (it refuses if the worktree moved on).
+    tree = worktree.contentTree(wc);
   }
-  return { head: observed?.head || null, changed_paths: changed, diff_hash: diffHash, tampered };
+  return { head: observed?.head || null, changed_paths: changed, diff_hash: diffHash, tree, tampered };
 }
 
 // Never throws: the run's own outcome is what the caller must see. A claim

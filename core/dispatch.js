@@ -41,6 +41,7 @@ const VesselActions    = require('../actions/VesselActions');
 const WorkspaceActions = require('../actions/WorkspaceActions');
 const SandboxActions   = require('../actions/SandboxActions');
 const GitHubActions    = require('../actions/GitHubActions');
+const PullRequestActions = require('../actions/PullRequestActions');
 const HostActions      = require('./hostActions');
 const vesselMode       = require('../utils/vesselMode');
 
@@ -172,6 +173,8 @@ const ACTION_REGISTRY = {
   'github.pull':           { capability: 'github.read', handler: GitHubActions.pull },
   'github.issues':         { capability: 'github.read', handler: GitHubActions.issues },
   'github.issue':          { capability: 'github.read', handler: GitHubActions.issue },
+  // The one GitHub write: a draft PR from a reviewed workspace — see actions/PullRequestActions.js.
+  'github.open_pr':        { capability: 'github.write', handler: PullRequestActions.openPr },
 
   // Scheduled intent — see actions/EventActions.js. Nothing here executes;
   'event.list':            { capability: 'artifact.read',    handler: EventActions.list },
