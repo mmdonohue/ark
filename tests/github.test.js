@@ -39,7 +39,9 @@ if (mode === 'ratelimit') { process.stdout.write('{"message":"API rate limit exc
 const target = args[args.length - 1].split('?')[0].toLowerCase(); // GitHub ignores case in names
 const routes = JSON.parse(fs.readFileSync(${JSON.stringify(ROUTES)}, 'utf8'));
 if (!(target in routes)) fail('gh: Not Found (HTTP 404)');
-process.stdout.write(JSON.stringify(routes[target]));
+const page = Number(new URLSearchParams(args[args.length - 1].split('?')[1] || '').get('page') || 1);
+const r = routes[target];
+process.stdout.write(JSON.stringify(r && r.__pages ? (r.__pages[page - 1] ?? r.__empty ?? []) : r));
 `, { mode: 0o755 });
 
 const mode = m => fs.writeFileSync(MODE, m);
@@ -58,6 +60,18 @@ fs.writeFileSync(ROUTES, JSON.stringify({
   'repos/acme/app/issues/1': { number: 1, title: 'bug', state: 'open', user: { login: 'u' }, body: 'broken', comments: 1, labels: [] },
   'repos/acme/app/issues/1/comments': [{ user: { login: 'v' }, created_at: 't', body: 'me too' }],
   'repos/acme/other': { full_name: 'acme/other' },
+  // Paged: a PR-heavy issue list and a PR with more than one page of reviews.
+  'repos/acme/busy/issues': { __pages: [
+    Array.from({ length: 100 }, (_, k) => ({ number: 1000 + k, title: 'pr', pull_request: {} })),
+    [1, 2, 3].map(n => ({ number: n, title: `issue ${n}`, state: 'open', user: { login: 'u' }, labels: [] })),
+  ] },
+  'repos/acme/busy/pulls/9': { ...pr(9), head: { ref: 'b9', sha: 'b'.repeat(40) }, changed_files: 1 },
+  'repos/acme/busy/pulls/9/files': [{ filename: 'c.js', status: 'modified', additions: 1, deletions: 1 }],
+  'repos/acme/busy/pulls/9/reviews': { __pages: [
+    Array.from({ length: 100 }, (_, k) => ({ user: { login: 'r' }, state: 'COMMENTED', submitted_at: `t${k}`, body: `r${k}` })),
+    Array.from({ length: 30 }, (_, k) => ({ user: { login: 'r' }, state: k === 29 ? 'APPROVED' : 'COMMENTED', submitted_at: `t${100 + k}`, body: `r${100 + k}` })),
+  ] },
+  [`repos/acme/busy/commits/${'b'.repeat(40)}/check-runs`]: { __pages: [{ check_runs: [{ name: 'ci', status: 'completed', conclusion: 'failure' }] }], __empty: { check_runs: [] } },
 }));
 
 before(async () => {
@@ -104,6 +118,25 @@ test('owner reads: fixed GET to github.com, shaped and truncated results', async
   }
   const pullsArgs = calls().find(a => a.at(-1).startsWith('repos/acme/app/pulls?'));
   assert.match(pullsArgs.at(-1), /per_page=50/, 'limit is capped');
+});
+
+test('paging: issues past a page of PRs, and the newest reviews past the first page', async () => {
+  mode('ok');
+  const issues = (await run('github.issues', { repo: 'acme/busy', limit: 10 })).data;
+  assert.deepEqual(issues.issues.map(i => i.number), [1, 2, 3]);
+  assert.equal(issues.more, false);
+  const two = (await run('github.issues', { repo: 'acme/busy', limit: 2 })).data;
+  assert.deepEqual(two.issues.map(i => i.number), [1, 2]);
+  assert.equal(two.more, true);
+
+  const p = (await run('github.pull', { repo: 'acme/busy', number: 9 })).data.pull;
+  assert.equal(p.reviews.length, 50);
+  assert.equal(p.reviews.at(-1).body, 'r129', 'the newest review is read');
+  assert.equal(p.reviews.at(-1).state, 'APPROVED');
+  assert.equal(p.reviews_total, 130);
+  assert.equal(p.reviews_truncated, false);
+  assert.equal(p.checks[0].conclusion, 'failure');
+  assert.equal(p.checks_truncated, false);
 });
 
 test('validation and authorization', async () => {

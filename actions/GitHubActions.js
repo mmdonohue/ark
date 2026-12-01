@@ -30,6 +30,8 @@ const COMMENT_MAX = 4000;
 const MAX_COMMENTS = 50;
 const MAX_FILES = 300;
 const MAX_LIST = 50;
+const MAX_PAGES = 10;   // reviews, check runs: up to 1 000
+const ISSUE_PAGES = 5;  // issues mixed with PRs: up to 500 scanned
 const STATES = new Set(['open', 'closed', 'all']);
 
 const _gh = () => Packet.service('github');
@@ -111,20 +113,27 @@ async function pull(ctx, payload) {
   const gh = _gh();
   const base = ['repos', owner, name];
   const p = await gh.get([...base, 'pulls', number]);
+  // Reviews come oldest first, so all pages (bounded) are read to reach the
+  // newest. Files stop once MAX_FILES are in hand.
+  const none = { items: [], complete: true };
   const [files, reviews, checks] = await Promise.all([
-    gh.get([...base, 'pulls', number, 'files'], { per_page: 100 }),
-    gh.get([...base, 'pulls', number, 'reviews'], { per_page: 100 }),
-    p.head?.sha ? gh.get([...base, 'commits', p.head.sha, 'check-runs'], { per_page: 100 }) : { check_runs: [] },
+    gh.list([...base, 'pulls', number, 'files'], {}, { maxPages: Math.ceil(MAX_FILES / 100), stop: f => f.length >= MAX_FILES }),
+    gh.list([...base, 'pulls', number, 'reviews'], {}, { maxPages: MAX_PAGES }),
+    p.head?.sha ? gh.list([...base, 'commits', p.head.sha, 'check-runs'], {}, { key: 'check_runs', maxPages: MAX_PAGES }) : none,
   ]);
   return { data: { pull: {
     ..._pullSummary(p),
     body: _text(p.body, BODY_MAX),
     mergeable: p.mergeable ?? null, mergeable_state: p.mergeable_state || null,
     additions: p.additions, deletions: p.deletions, changed_files: p.changed_files,
-    files: files.slice(0, MAX_FILES).map(f => ({ path: f.filename, status: f.status, additions: f.additions, deletions: f.deletions })),
-    files_truncated: p.changed_files > files.length,
-    reviews: reviews.slice(-MAX_COMMENTS).map(r => ({ author: _login(r.user), state: r.state, submitted_at: r.submitted_at, body: _text(r.body, COMMENT_MAX) })),
-    checks: (checks.check_runs || []).map(c => ({ name: c.name, status: c.status, conclusion: c.conclusion || null })),
+    files: files.items.slice(0, MAX_FILES).map(f => ({ path: f.filename, status: f.status, additions: f.additions, deletions: f.deletions })),
+    files_truncated: p.changed_files > Math.min(files.items.length, MAX_FILES),
+    reviews: reviews.items.slice(-MAX_COMMENTS).map(r => ({ author: _login(r.user), state: r.state, submitted_at: r.submitted_at, body: _text(r.body, COMMENT_MAX) })),
+    reviews_total: reviews.items.length,
+    // Not complete: past MAX_PAGES pages, so the newest may be missing.
+    reviews_truncated: !reviews.complete,
+    checks: checks.items.map(c => ({ name: c.name, status: c.status, conclusion: c.conclusion || null })),
+    checks_truncated: !checks.complete,
   } } };
 }
 
@@ -138,9 +147,14 @@ async function issues(ctx, payload) {
     labels = payload.labels.join(',');
   }
   const limit = _limit(payload.limit);
-  // The issues endpoint returns PRs too; ask for a page and drop them.
-  const list = await _gh().get(['repos', owner, name, 'issues'], { state: _state(payload.state), labels, per_page: MAX_LIST, sort: 'updated', direction: 'desc' });
-  return { data: { issues: list.filter(i => !i.pull_request).slice(0, limit).map(_issueSummary) } };
+  // The issues endpoint returns PRs too, so page until enough real issues
+  // are in hand (bounded: a PR-heavy repo can't make this unbounded).
+  const real = items => items.filter(i => !i.pull_request);
+  const { items, complete } = await _gh().list(['repos', owner, name, 'issues'],
+    { state: _state(payload.state), labels, sort: 'updated', direction: 'desc' },
+    { maxPages: ISSUE_PAGES, stop: got => real(got).length >= limit });
+  const found = real(items);
+  return { data: { issues: found.slice(0, limit).map(_issueSummary), more: found.length > limit || !complete } };
 }
 
 async function issue(ctx, payload) {

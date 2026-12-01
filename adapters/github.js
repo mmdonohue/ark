@@ -88,6 +88,23 @@ class GitHubAdapter {
     try { return JSON.parse(stdout); } catch { throw new GitHubError('GITHUB_ERROR', 'GitHub returned something that is not JSON', { status: 502 }); }
   }
 
+  // Pages of 100 through a list endpoint, in GitHub's order, until a short
+  // page, `stop(items)` says enough, or maxPages. `key` picks the array out
+  // of an object response (check-runs). → { items, complete }, where
+  // complete means the last page was reached.
+  async list(segments, query = {}, { key = null, maxPages = 10, stop = () => false } = {}) {
+    const items = [];
+    for (let page = 1; page <= maxPages; page++) {
+      const body = await this.get(segments, { ...query, per_page: 100, page });
+      const batch = key ? (body?.[key] || []) : body;
+      if (!Array.isArray(batch)) throw new GitHubError('GITHUB_ERROR', 'GitHub returned an unexpected list shape', { status: 502 });
+      items.push(...batch);
+      if (batch.length < 100) return { items, complete: true };
+      if (stop(items)) return { items, complete: false };
+    }
+    return { items, complete: false };
+  }
+
   _run(args) {
     return new Promise(resolve => {
       let child;
