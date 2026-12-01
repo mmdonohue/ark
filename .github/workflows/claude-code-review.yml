@@ -7,8 +7,11 @@ on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened]
 
+# Draft state is part of the group: a push while still a draft (skipped) and
+# the ready_for_review event can fire together, and the skipped run must not
+# cancel the real review.
 concurrency:
-  group: claude-review-${{ github.event.pull_request.number }}
+  group: claude-review-${{ github.event.pull_request.number }}-${{ github.event.pull_request.draft }}
   cancel-in-progress: true
 
 jobs:
