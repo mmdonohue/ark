@@ -388,3 +388,23 @@ provider may be up.
 - the last 24 h of scheduled work, with outage-blocked occurrences counted
   apart from real failures
 - stale claims
+
+### Reading GitHub
+
+`github.repo`, `github.pulls`, `github.pull`, `github.issues` and
+`github.issue` read GitHub through the host's own `gh` login, so ARK never
+holds a token. Each one is a GET to a path ARK builds itself, and the result
+is a fixed set of fields with long text truncated. Nothing here writes to
+GitHub.
+
+- **The foreground owner** can read any repository their login can see, for
+  example `ark dispatch github.pulls '{"repo":"owner/name"}'`.
+- **An agent run** can read only the repositories its approved task lists.
+  The task needs the `github.read` capability and `inputs.github:
+  ["owner/name"]`; approval requires both or neither. Every call re-checks
+  the approved scope.
+- **Failures:** if GitHub is unreachable, the error is `NETWORK_UNAVAILABLE`;
+  a 5xx is `PROVIDER_UNAVAILABLE`. Both count as outages under the rules
+  above. Auth failures and rate limits are not outages.
+- **Config:** `github: { bin, timeout_ms }` in the host config. The defaults
+  are `gh` on `PATH` and 20 s.

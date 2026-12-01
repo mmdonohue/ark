@@ -57,10 +57,12 @@ const RUNNABLE_STATES = new Set(['ready', 'resolved']);
 
 // What each granted ARK capability lets the agent dispatch. Read verbs only,
 // plus task.propose, which can only ever create a 'proposed' task.
+// github.read is further narrowed to the task's inputs.github by the actions.
 const CAPABILITY_ACTIONS = {
   'artifact.read': ['artifact.search', 'artifact.get', 'artifact.list', 'artifact.events.list', 'ark.get', 'ark.list'],
   'ledger.read':   ['ledger.list', 'ledger.get'],
   'task.propose':  ['task.propose'],
+  'github.read':   ['github.repo', 'github.pulls', 'github.pull', 'github.issues', 'github.issue'],
 };
 const CALLBACK_BODY_CAP = 1024 * 1024;
 const CALLBACK_RESULT_CAP = 200 * 1024;

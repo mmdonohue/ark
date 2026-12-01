@@ -30,7 +30,7 @@ const Artifact = require('../domain/Artifact');
 const ArtifactRelation = require('../domain/ArtifactRelation');
 const { _recordEvent } = require('./ArtifactActions');
 const { effectiveContext, inheritError } = require('./RepositoryActions');
-const { SCOPE_KEYS, scopeHash, scopeChanged, policyError } = require('../utils/taskScope');
+const { SCOPE_KEYS, scopeHash, scopeChanged, policyError, githubScopeError } = require('../utils/taskScope');
 const usage = require('../utils/usage');
 
 const _fail = (status, code, message) => Object.assign(new Error(message), { status, code });
@@ -58,6 +58,8 @@ async function approve(ctx, payload, packet) {
   _expectState(tctx, 'proposed', 'approved');
   const badPolicy = policyError(tctx.execution_policy);
   if (badPolicy) throw _fail(422, 'BAD_POLICY', `${badPolicy} — fix it with task.revise before approving`);
+  const badGithub = githubScopeError(tctx.inputs, tctx.required_capabilities);
+  if (badGithub) throw _fail(422, 'BAD_INPUTS', `${badGithub} — fix it with task.revise before approving`);
 
   const note = _note(payload.note);
   // The hash covers the effective scope — repositories inherited from the
@@ -271,6 +273,8 @@ async function propose(ctx, payload, packet) {
   if (!_isObject(inputs)) throw _fail(400, 'BAD_INPUTS', 'inputs must be an object');
   const badInherit = inheritError(inputs);
   if (badInherit) throw _fail(400, 'BAD_INPUTS', badInherit);
+  const badGithub = githubScopeError(inputs, required);
+  if (badGithub) throw _fail(400, 'BAD_INPUTS', badGithub);
   if (inputs.project_repositories != null && !project_id) {
     throw _fail(400, 'BAD_INPUTS', 'inputs.project_repositories needs a project_id to inherit from');
   }
