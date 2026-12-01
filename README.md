@@ -253,9 +253,38 @@ new commands, and `cancel_running` stops a running container. Each run
 records a `workspace.exec` event with the exit code, duration, and output
 hashes.
 
-`harness.run`, `harness.watch`, and workflow review steps still refuse
-sandbox policies. Connecting a writable agent run to `sandbox.exec` is the
-next step.
+`harness.run` with `{"task_id":"<id>","workspace_id":"<id>"}` starts a
+**writable agent run** on a sandbox task. Only the foreground owner can start
+one.
+
+How it works:
+- The agent's model and loop run on the host, on the task's approved
+  drivers, with failover off.
+- Its file tools are confined to the worktree:
+  - Claude Code: `--restricted` with Read/Grep/Glob/Edit/Write.
+  - Copilot: view/grep/glob/edit/create/apply_patch, writes allowed only
+    under the worktree, the `.git` pointer denied, no temp dir.
+- It has no shell and no web access. It runs commands only through
+  `sandbox.exec` on the `ark_dispatch` tool.
+- Nothing is committed or pushed. The run produces a report artifact
+  (`metadata.mode: "implementation"`) with the changed paths and a hash of
+  the diff against the base. The edits stay in the worktree for the owner.
+
+Safeguards:
+- While the run lasts, the workspace carries an `agent_run` claim, so a
+  second run and `workspace.cleanup` are refused. `workspace.recover` clears
+  the claim only once the run is gone.
+- Host git never runs in a worktree whose `.git` pointer doesn't lead to
+  that repository's own `worktrees/` entry and back again. A pointer
+  rewritten by the agent or a sandboxed command could otherwise make host
+  git run commands from a planted config.
+- A symlink pointing outside the workspace refuses the run. Any such link a
+  sandboxed command creates is removed as soon as the command finishes, so
+  the host-side agent can't follow it to host files.
+- A run that moves HEAD, rewrites the `.git` pointer or leaves an escaping
+  link is flagged, and its workspace is set to `preserved`.
+
+`harness.watch` and workflow review steps still refuse sandbox policies.
 
 ## Pipelines
 
@@ -339,3 +368,23 @@ settles on its own; `wait: true` (what `ark cycle` sends) holds the response
 until it all settles. `ark serve` finishes running work before it exits. A claim
 still `claimed` an hour after it started is shown as stale in the Upcoming
 panel — it never re-runs on its own.
+
+**Outages are not failures.** A run is recorded as `blocked`, with
+`category: "network"` or `"provider"`, rather than `failed` when:
+- this machine can't reach a service (DNS, refused or reset connections,
+  `fetch failed`), or
+- the service answers with an outage (5xx, overloaded, unavailable).
+
+This applies to the cycle's occurrence, the task's `last_attempt`, its
+`task.run_blocked` history and the watch check. The task stays approved, and
+its next due occurrence runs it again. A network outage never fails over to
+the next driver, since they all share this machine's connection, and it puts
+no driver on cooldown. A provider outage fails over, because another
+provider may be up.
+
+`ark health` (`system.health`, read-only, owner only) shows:
+- each driver's availability, and when it last got through
+- its most recent outage
+- the last 24 h of scheduled work, with outage-blocked occurrences counted
+  apart from real failures
+- stale claims

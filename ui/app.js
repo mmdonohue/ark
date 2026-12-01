@@ -588,9 +588,9 @@ function taskHistory(a) {
 
 function historySummary(s) {
   const r = s.runs;
-  const total = r.succeeded + r.failed + r.cancelled + r.cached;
+  const total = r.succeeded + r.failed + r.cancelled + (r.blocked || 0) + r.cached;
   if (!total) return h('p', { class: 'faint hint', text: 'No runs yet.' });
-  const counts = [['succeeded', r.succeeded], ['failed', r.failed], ['cancelled', r.cancelled], ['cached', r.cached]]
+  const counts = [['succeeded', r.succeeded], ['failed', r.failed], ['cancelled', r.cancelled], ['blocked by an outage', r.blocked || 0], ['cached', r.cached]]
     .filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(' · ');
   const spend = spendText(s.usage);
   return h('div', { class: 'history-summary' },

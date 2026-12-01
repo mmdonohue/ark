@@ -610,3 +610,19 @@ test('MCP shim: initialize, tools/list and tools/call forwarded with the bearer 
     server.close();
   }
 });
+
+test('workspace_write: edit tools only in that mode, repo.write only planned for it', async () => {
+  const ro = H.KINDS['claude-code'].build({ prompt: 'p', mcpConfigPath: '/tmp/m.json' }, { limits: {} }).args;
+  assert.equal(ro[ro.indexOf('--tools') + 1], 'Read,Grep,Glob');
+  const rw = H.KINDS['claude-code'].build({ prompt: 'p', mode: 'workspace_write', cwd: '/w', mcpConfigPath: '/tmp/m.json' }, { limits: {} }).args;
+  assert.equal(rw[rw.indexOf('--tools') + 1], 'Read,Grep,Glob,Edit,Write');
+  assert.equal(rw[rw.indexOf('--allowedTools') + 1], 'Edit,Write,mcp__ark__ark_dispatch');
+  assert.ok(rw.includes('--restricted') && rw.includes('--strict-mcp-config'));
+  assert.deepEqual(rw.slice(rw.indexOf('--disallowedTools'), rw.indexOf('--disallowedTools') + 3), ['--disallowedTools', 'Edit(.git)', 'Write(.git)']);
+  assert.ok(!ro.includes('--disallowedTools'));
+  assert.ok(!rw.some(t => /Bash|WebFetch/.test(t)));
+
+  const h = adapter([{ name: 'claude', kind: 'claude-code', bin: claudeOk() }]);
+  await assert.rejects(h.run(req({ required_capabilities: ['repo.write'] })), e => e.code === 'CAPABILITY_MISSING');
+  assert.equal((await h.run(req({ required_capabilities: ['repo.write'], mode: 'workspace_write' }))).driver, 'claude');
+});

@@ -49,7 +49,15 @@ const AUTH_COOLDOWN_MS = 60 * 60 * 1000;
 // Codes a run may fail over on. TIMEOUT is deliberately absent: a hung agent
 // is as likely to be our prompt or snapshot as the provider, and re-running a
 // 15-minute job on the next driver doubles the cost of finding that out.
-const FAILOVER_CODES = new Set(['HARNESS_UNAVAILABLE', 'LIMIT_REACHED', 'RATE_LIMITED', 'AUTH_FAILED', 'BUDGET_EXCEEDED', 'PROVIDER_ERROR']);
+// NETWORK_UNAVAILABLE is absent too: every cloud driver shares this
+// machine's connection, so the next one would fail the same way at the cost
+// of another attempt. PROVIDER_UNAVAILABLE (that provider's 5xx/overload)
+// does fail over; another provider may well be up.
+const FAILOVER_CODES = new Set(['HARNESS_UNAVAILABLE', 'LIMIT_REACHED', 'RATE_LIMITED', 'AUTH_FAILED', 'BUDGET_EXCEEDED', 'PROVIDER_ERROR', 'PROVIDER_UNAVAILABLE']);
+const { NETWORK_TEXT, PROVIDER_TEXT, categoryOf, isOutage } = require('../utils/outage');
+// Codes that prove the provider answered (reachability's "got through").
+// TIMEOUT, CANCELLED and HARNESS_UNAVAILABLE prove nothing either way.
+const ANSWERED_CODES = new Set(['RATE_LIMITED', 'AUTH_FAILED', 'BUDGET_EXCEEDED', 'PROVIDER_ERROR']);
 
 // The child gets PATH/HOME and little else — the backend's env carries
 // Supabase/Stripe/OpenRouter secrets that a harness has no business seeing.
@@ -69,6 +77,10 @@ const READ_ONLY_CAPS = ['repo.read', 'code.review', 'report.write'];
 // What the agent can actually do there is the task's grant, enforced by
 // the callback in HarnessActions — these only say the driver can carry it.
 const ARK_CAPS = ['artifact.read', 'ledger.read', 'task.propose'];
+// req.mode 'workspace_write': file tools may edit inside cwd (an approved
+// worktree) and nothing else. Commands still never run here; the agent runs
+// them through sandbox.exec on the MCP tool.
+const WRITE_CAPS = ['repo.write'];
 const MCP_SERVER = 'ark';
 const MCP_TOOL = 'ark_dispatch';
 
@@ -80,21 +92,28 @@ const KINDS = {
   'claude-code': {
     capabilities: [...READ_ONLY_CAPS, ...ARK_CAPS],
     mcpConfig: (m) => ({ mcpServers: { [MCP_SERVER]: { type: 'stdio', command: m.command, args: m.args, env: m.env } } }),
-    // --restricted drops code-running tools and confines file tools to cwd;
-    // --tools narrows further to read-only; dontAsk denies anything else
+    // --restricted drops code-running tools and WebFetch, ignores settings
+    // files, and confines file tools to cwd; --tools narrows to read-only
+    // (plus Edit/Write in workspace_write); dontAsk denies anything else
     // instead of waiting on a prompt nobody will answer.
     build(req, spec) {
+      const write = req.mode === 'workspace_write';
       const args = [
         '-p',
         '--restricted', '--strict-mcp-config',
-        '--tools', 'Read,Grep,Glob',
+        '--tools', write ? 'Read,Grep,Glob,Edit,Write' : 'Read,Grep,Glob',
+        // A second layer only: worktree.inspect refuses a changed pointer
+        // before any git runs, whoever changed it.
+        ...(write ? ['--disallowedTools', 'Edit(.git)', 'Write(.git)'] : []),
         '--permission-mode', 'dontAsk',
         '--output-format', 'json',
         '--no-session-persistence',
       ];
       if (spec.limits?.max_budget_usd) args.push('--max-budget-usd', String(spec.limits.max_budget_usd));
       if (req.model || spec.model) args.push('--model', req.model || spec.model);
-      if (req.mcpConfigPath) args.push('--mcp-config', req.mcpConfigPath, '--allowedTools', `mcp__${MCP_SERVER}__${MCP_TOOL}`);
+      const allowed = [...(write ? ['Edit', 'Write'] : []), ...(req.mcpConfigPath ? [`mcp__${MCP_SERVER}__${MCP_TOOL}`] : [])];
+      if (req.mcpConfigPath) args.push('--mcp-config', req.mcpConfigPath);
+      if (allowed.length) args.push('--allowedTools', allowed.join(','));
       return { args, stdin: req.prompt };
     },
     parse({ stdout, stderr, exitCode }) {
@@ -115,6 +134,7 @@ const KINDS = {
       const status = out.api_error_status;
       if (status === 429) return { ok: false, code: 'RATE_LIMITED', message: out.result || 'rate limited', retry_at: parseReset(out.result) };
       if (status === 401 || status === 403) return { ok: false, code: 'AUTH_FAILED', message: out.result || `HTTP ${status}` };
+      if (status >= 500) return { ok: false, code: 'PROVIDER_UNAVAILABLE', message: out.result || `HTTP ${status}` };
       return classifyText(out.result || stderr || `error: ${out.subtype}`, exitCode || 1);
     },
   },
@@ -128,11 +148,20 @@ const KINDS = {
   copilot: {
     capabilities: [...READ_ONLY_CAPS, ...ARK_CAPS],
     mcpConfig: (m) => ({ mcpServers: { [MCP_SERVER]: { type: 'local', command: m.command, args: m.args, env: m.env, tools: [MCP_TOOL] } } }),
+    // workspace_write: the edit tools (edit, create, apply_patch, as named
+    // in 1.0.106's session logs) become visible, and writes are approved only
+    // under cwd. A worktree's .git pointer file is denied outright (deny
+    // beats allow). Paths stay confined to cwd, without the temp dir.
     build(req, spec) {
+      const write = req.mode === 'workspace_write';
+      const tools = ['view', 'grep', 'glob', ...(write ? ['edit', 'create', 'apply_patch'] : []), ...(req.mcpConfigPath ? [`${MCP_SERVER}-${MCP_TOOL}`] : [])];
       const args = [
         '--output-format', 'json',
-        `--available-tools=view,grep,glob${req.mcpConfigPath ? `,${MCP_SERVER}-${MCP_TOOL}` : ''}`,
-        '--deny-tool=write', '--deny-tool=shell', '--deny-tool=memory',
+        `--available-tools=${tools.join(',')}`,
+        ...(write
+          ? [`--allow-tool=write(${path.join(req.cwd, '**')})`, '--deny-tool=write(.git)', '--disallow-temp-dir']
+          : ['--deny-tool=write']),
+        '--deny-tool=shell', '--deny-tool=memory', '--deny-tool=url',
         '--disable-builtin-mcps', '--no-custom-instructions', '--no-ask-user',
         '--no-auto-update', '--no-color', '--log-level', 'none',
       ];
@@ -165,14 +194,23 @@ const KINDS = {
   },
 };
 
+// Rate limit and auth come first: they're the provider's own answer, and they
+// set cooldowns. Network and provider outages are judged only from the CLI's
+// own error line (the first one), never from the rest of the output, which
+// can include the agent's work: a test that hit ECONNRESET, a quoted log
+// line. Reading those as an outage would turn a real failure into
+// "blocked" and skip failover.
 function classifyText(text, exitCode) {
   const t = String(text || '');
+  const head = firstLine(t);
   if (/usage limit|rate.?limit|limit reached|hit your limit|quota|too many requests|\b429\b|premium requests/i.test(t)) {
     return { ok: false, code: 'RATE_LIMITED', message: firstLine(t), retry_at: parseReset(t) };
   }
   if (/not logged in|login required|unauthori[sz]ed|authenticat|\b401\b|\b403\b/i.test(t)) {
     return { ok: false, code: 'AUTH_FAILED', message: firstLine(t) };
   }
+  if (NETWORK_TEXT.test(head)) return { ok: false, code: 'NETWORK_UNAVAILABLE', message: head };
+  if (PROVIDER_TEXT.test(head)) return { ok: false, code: 'PROVIDER_UNAVAILABLE', message: head };
   return { ok: false, code: 'PROVIDER_ERROR', message: firstLine(t) || `exit ${exitCode}` };
 }
 
@@ -196,7 +234,7 @@ class HarnessAdapter {
     // realpath both sides, or /var → /private/var style links fail the prefix check
     this.allowedRoots = (resolved.allowed_roots || []).map(r => safeRealpath(r) || path.resolve(r));
     this.statePath = resolved.state_path || (file ? `${file.replace(/\.json$/, '')}.state.json` : null);
-    this._memState = { usage: {}, cooldowns: {} };
+    this._memState = { usage: {}, cooldowns: {}, reach: {} };
     this._probes = new Map();
     this._running = new Map(); // run_key -> child
     this._spawn = config._spawn || spawn; // test seam
@@ -225,6 +263,7 @@ class HarnessAdapter {
         limits: d.limits,
         usage: this._usageToday(d, state),
         cooldown_until: state.cooldowns[d.name] ? new Date(state.cooldowns[d.name]).toISOString() : null,
+        reach: state.reach[d.name] || null,
       });
     }
     return out;
@@ -254,7 +293,10 @@ class HarnessAdapter {
       : this.drivers.map(d => ({ name: d.name, d, model: req.model }));
     const unknown = plan.filter(p => !p.d).map(p => `"${p.name}"`);
     if (unknown.length) throw new HarnessError('HARNESS_UNAVAILABLE', `no driver named ${unknown.join(', ')}`, { attempts: [] });
-    plan = plan.filter(({ d }) => required.every(c => KINDS[d.kind].capabilities.includes(c)));
+    // repo.write exists only in workspace_write mode, so a read-only request
+    // can never be planned onto a driver as writable.
+    const offered = d => [...KINDS[d.kind].capabilities, ...(req.mode === 'workspace_write' ? WRITE_CAPS : [])];
+    plan = plan.filter(({ d }) => required.every(c => offered(d).includes(c)));
     if (!plan.length) {
       throw new HarnessError('CAPABILITY_MISSING', `no configured driver offers: ${required.join(', ')}`, { attempts: [] });
     }
@@ -267,6 +309,7 @@ class HarnessAdapter {
       attempts.push({
         driver: d.name, kind: d.kind, version: result.version || null,
         ok: result.ok, code: result.code || null, message: result.message || null,
+        ...(result.ok ? {} : { category: categoryOf(result.code) }),
         duration_ms: Date.now() - started, cost_usd: result.cost_usd ?? null, requests: result.requests ?? null,
       });
       if (result.ok) return { ...result, driver: d.name, kind: d.kind, attempts };
@@ -274,7 +317,7 @@ class HarnessAdapter {
     }
 
     const last = attempts[attempts.length - 1];
-    throw new HarnessError(last.code, `${last.driver}: ${last.message}`, { attempts });
+    throw new HarnessError(last.code, `${last.driver}: ${last.message}`, { attempts, category: last.category });
   }
 
   cancel(runKey) {
@@ -315,6 +358,13 @@ class HarnessAdapter {
     } else if (parsed.code === 'AUTH_FAILED') {
       this._setCooldown(d, Date.now() + AUTH_COOLDOWN_MS);
     }
+    // Reachability, for status: when this driver last got through, and the
+    // last outage. "Got through" only when the provider demonstrably
+    // answered: a success, or an answer that is itself an error (rate
+    // limit, auth, budget, the agent's own failure). An outage sets no
+    // cooldown; it's not the driver's fault, and the next run should retry.
+    if (parsed.ok || ANSWERED_CODES.has(parsed.code)) this._setReach(d, { last_ok_at: new Date().toISOString() });
+    else if (isOutage(parsed.code)) this._setReach(d, { last_outage_at: new Date().toISOString(), last_outage_code: parsed.code, last_outage_message: parsed.message || null });
     return { ...parsed, version: probe.version };
   }
 
@@ -359,10 +409,14 @@ class HarnessAdapter {
     this._mutateState(state => { state.cooldowns[d.name] = until; });
   }
 
+  _setReach(d, patch) {
+    this._mutateState(state => { state.reach[d.name] = { ...(state.reach[d.name] || {}), ...patch }; });
+  }
+
   _readState() {
     if (!this.statePath) return this._memState;
     const s = readJson(this.statePath);
-    return { usage: s?.usage || {}, cooldowns: s?.cooldowns || {} };
+    return { usage: s?.usage || {}, cooldowns: s?.cooldowns || {}, reach: s?.reach || {} };
   }
 
   _mutateState(fn) {

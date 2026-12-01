@@ -378,7 +378,8 @@ async function scope(ctx, payload, packet) {
 // summary covers every run, not just this page: counts by outcome and the
 // usage totals (reported dollars and unpriced calls kept apart).
 const HISTORY_EVENTS_MAX = 1000;
-const RUN_OUTCOMES = ['succeeded', 'failed', 'cancelled'];
+// blocked: a network or provider outage stopped the run (harness categories).
+const RUN_OUTCOMES = ['succeeded', 'failed', 'cancelled', 'blocked'];
 const _json = v => (typeof v === 'string' ? (() => { try { return JSON.parse(v); } catch { return {}; } })() : (v || {}));
 // Timeline order, newest first: time, then the task's creation before
 // anything recorded in the same instant, then id. The cursor is this key.
@@ -517,7 +518,7 @@ async function usageOf(ctx, payload, packet) {
     .eq('source_artifact_id', project_id).eq('relation_type', 'contains');
   if (error) throw new Error(error.message || 'Failed to load project members');
 
-  const out = { tasks: 0, runs: { succeeded: 0, failed: 0, cancelled: 0, cached: 0 }, usage: null, by_provider: {}, runs_without_attempts: 0 };
+  const out = { tasks: 0, runs: { succeeded: 0, failed: 0, cancelled: 0, blocked: 0, cached: 0 }, usage: null, by_provider: {}, runs_without_attempts: 0 };
   const ids = (rels || []).map(r => r.target_artifact_id);
   for (const id of ids) {
     if (out.tasks >= USAGE_TASKS_MAX) { out.tasks_truncated = true; break; }
