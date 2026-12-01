@@ -91,6 +91,15 @@ function _body(payload, task, review, ws) {
   ].join('\n');
 }
 
+// The commit exists, holds exactly this tree, and sits on the approved base.
+function _commitFits(cur, commit, tree) {
+  try {
+    const [self, ...parents] = worktree.git(cur.repo, ['rev-list', '--parents', '-n', '1', commit]).trim().split(' ');
+    return self === commit && parents.length === 1 && parents[0] === cur.base_sha
+      && worktree.git(cur.repo, ['rev-parse', `${commit}^{tree}`]).trim() === tree;
+  } catch { return false; }
+}
+
 // Push failures that a retry can get past; the publication is kept for it.
 const RESUMABLE = new Set(['NETWORK_UNAVAILABLE', 'PROVIDER_UNAVAILABLE', 'TIMEOUT']);
 
@@ -179,10 +188,21 @@ async function openPr(ctx, payload, packet) {
       }
       return prior;
     }
-    const who = _identity(gh);
-    const commit = worktree.git(cur.repo, ['commit-tree', tree, '-p', cur.base_sha, '-m', title,
-      '-m', `ARK-Task: ${task.id}\nARK-Review: ${review.id}`], { extraEnv: {
-      GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email } }).trim();
+    // A push that failed may still have landed (the remote took the ref, then
+    // the connection dropped). So a retry pushes the very same commit: the
+    // abandoned one if it still fits, and otherwise a commit dated by the
+    // review, which rebuilds to the same SHA.
+    const prev = cur.last_publish_failure;
+    let commit = prev?.commit && prev.review_id === review.id && _commitFits(cur, prev.commit, tree) ? prev.commit : null;
+    if (!commit) {
+      const who = _identity(gh);
+      const at = Date.parse(m.ended_at || review.get('created_at') || '');
+      const date = `@${Math.floor((Number.isFinite(at) ? at : Date.now()) / 1000)} +0000`;
+      commit = worktree.git(cur.repo, ['commit-tree', tree, '-p', cur.base_sha, '-m', title,
+        '-m', `ARK-Task: ${task.id}\nARK-Review: ${review.id}`], { extraEnv: {
+        GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email,
+        GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } }).trim();
+    }
     const publication = { review_id: review.id, repo: target, branch: cur.branch, base, tree, commit, title, state: 'committed', committed_at: now() };
     await W().save(fresh, { state: 'published', publication });
     await W().event(ctx, fresh, 'committed', { review_id: review.id, repo: target, branch: cur.branch, commit, tree });

@@ -214,6 +214,22 @@ test('a push that fails for good undoes the claim, so the workspace is not stuck
   assert.equal((await run('github.open_pr', { review_id: review.id })).data.publication.state, 'opened', 'it can try again');
 });
 
+test('a push reported failed that actually landed: the retry pushes the same commit, not a conflicting one', async () => {
+  const { w, review } = await reviewed();
+  const base = gh().pushBase;
+  gh().pushBase = `file://${TMP}/nowhere/`;
+  try {
+    await assert.rejects(run('github.open_pr', { review_id: review.id }), e => e.code === 'PUSH_FAILED');
+  } finally { gh().pushBase = base; }
+  const abandoned = (await wsState(w.id)).last_publish_failure.commit;
+  // The remote had taken the ref before the connection dropped.
+  git(w.context.repo, 'push', '-q', `file://${BARE}`, `${abandoned}:refs/heads/${w.context.branch}`);
+  await new Promise(r => setTimeout(r, 1100)); // a fresh commit would now get a different date
+  const out = (await run('github.open_pr', { review_id: review.id, title: 'A different title' })).data;
+  assert.equal(out.publication.commit, abandoned);
+  assert.equal(out.publication.state, 'opened');
+});
+
 test('a failed PR create resumes from the pushed branch', async () => {
   const { w, review } = await reviewed();
   flag('post500');
