@@ -113,7 +113,9 @@ test('owner reads: fixed GET to github.com, shaped and truncated results', async
   assert.equal(i.comment_list[0].body, 'me too');
 
   for (const argv of calls()) {
-    assert.deepEqual(argv.slice(0, 5), ['api', '--hostname', 'github.com', '--method', 'GET']);
+    assert.deepEqual(argv.slice(0, 3), ['api', '--hostname', 'github.com']);
+    assert.equal(argv[argv.indexOf('--method') + 1], 'GET');
+    assert.equal(argv.filter(a => a === '--method').length, 1);
     assert.ok(!argv.some(a => /^(-f|-F|--field|--raw-field|--input|-X)$/.test(a)), 'no body, no method override');
   }
   const pullsArgs = calls().find(a => a.at(-1).startsWith('repos/acme/app/pulls?'));

@@ -198,6 +198,7 @@ const RANK_REQUIRED = {
   'workspace.cleanup': 100,
   'sandbox.exec': 100, // runs a command in an approved workspace's network-none container — owner, or that task's own agent run
   'github.read':  100, // reads GitHub with the host's gh login — owner, or an agent run whose task lists the repository
+  'github.write': 100, // pushes a reviewed workspace and opens a draft PR — foreground owner only, never an agent or a cycle
 };
 
 // GUEST (rank 0, anonymous — see TraceActions.verify) gets an explicit
@@ -318,7 +319,7 @@ function _defaultCapabilities(domain, verb, rank = null) {
     if (verb === 'cleanup') caps.push('workspace.cleanup');
   }
   if (domain === 'sandbox' && verb === 'exec') caps.push('sandbox.exec');
-  if (domain === 'github') caps.push('github.read');
+  if (domain === 'github') caps.push(verb === 'open_pr' ? 'github.write' : 'github.read');
 
   if (domain === 'harness') {
     caps.push('harness.read');

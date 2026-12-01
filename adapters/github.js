@@ -2,9 +2,10 @@
 
 // GitHubAdapter — Manifest service 'github'. Read-only GitHub REST calls
 // through the `gh` CLI, so ARK never holds a token: gh authenticates with
-// the host's own login (keychain or GH_TOKEN). Every request is a GET to a
-// path built here from validated parts; there is no way to pass a method,
-// a body, a host or a raw path.
+// the host's own login (keychain or GH_TOKEN). Reads are GETs to paths built
+// here from validated parts; there is no way to pass a method, a body, a host
+// or a raw path. The one write is createDraftPull (github.open_pr, owner
+// only), with fixed fields.
 //
 // ARK owns the decision (github.* actions check the caller and the task's
 // approved repositories). This file only turns an approved read into a
@@ -58,6 +59,7 @@ function _classify(stderr, stdout) {
   const http = /\(HTTP (\d{3})\)/.exec(stderr);
   const status = http ? Number(http[1]) : null;
   const first = (stderr.split('\n').find(l => l.trim()) || '').trim().slice(0, 300);
+  if (status === 422) return new GitHubError('GITHUB_REJECTED', `GitHub rejected the request: ${first || 'unprocessable'}`, { status: 422, detail: stdout.slice(0, 2000) });
   if (status === 404) return new GitHubError('NOT_FOUND', 'GitHub: not found (or not visible to this login)', { status: 404 });
   if (status === 401) return new GitHubError('AUTH_FAILED', 'GitHub: not authenticated — run `gh auth login` on this host', { status: 502 });
   if (status === 403 || status === 429) {
@@ -73,6 +75,11 @@ class GitHubAdapter {
   constructor(config = {}) {
     this.bin = config.bin || 'gh';
     this.timeoutMs = config.timeout_ms || 20000;
+    // Where github.open_pr pushes: <push_base><owner>/<name>.git. Tests point
+    // it at file:// bare repositories.
+    this.pushBase = config.push_base || 'https://github.com/';
+    // Commit identity; defaults to the host's global git user.
+    this.author = config.author || null;
   }
 
   // GET one API path. `segments` are path parts (each URL-encoded here);
@@ -80,7 +87,25 @@ class GitHubAdapter {
   async get(segments, query = {}) {
     const p = segments.map(s => encodeURIComponent(String(s))).join('/');
     const qs = new URLSearchParams(Object.entries(query).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)])).toString();
-    const args = ['api', '--hostname', HOST, '--method', 'GET', '-H', 'Accept: application/vnd.github+json', `${p}${qs ? `?${qs}` : ''}`];
+    return this._api(['--method', 'GET', `${p}${qs ? `?${qs}` : ''}`]);
+  }
+
+  // The one write: open a draft pull request from a branch already pushed to
+  // the same repository. Fields go as -f (raw strings: no @file expansion);
+  // draft is a fixed literal.
+  async createDraftPull({ owner, name, title, head, base, body }) {
+    const p = ['repos', owner, name, 'pulls'].map(encodeURIComponent).join('/');
+    return this._api(['--method', 'POST', p, '-f', `title=${title}`, '-f', `head=${head}`, '-f', `base=${base}`, '-f', `body=${body}`, '-F', 'draft=true']);
+  }
+
+  // The PR (any state) whose head is this branch of the same repository.
+  async findPull({ owner, name, branch }) {
+    const list = await this.get(['repos', owner, name, 'pulls'], { head: `${owner}:${branch}`, state: 'all', per_page: 5 });
+    return Array.isArray(list) && list.length ? list[0] : null;
+  }
+
+  async _api(rest) {
+    const args = ['api', '--hostname', HOST, '-H', 'Accept: application/vnd.github+json', ...rest];
     const { code, stdout, stderr, timedOut, spawnError } = await this._run(args);
     if (spawnError) throw new GitHubError('GITHUB_UNAVAILABLE', `gh CLI not available: ${spawnError.message}`, { status: 503 });
     if (timedOut) throw new GitHubError('TIMEOUT', `GitHub did not answer within ${this.timeoutMs} ms`, { status: 504 });
