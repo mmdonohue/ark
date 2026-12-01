@@ -95,6 +95,23 @@ function policyError(policy) {
   return null;
 }
 
+// inputs.github: ['owner/name', ...] — the GitHub repositories an agent run
+// may read (github.* actions). Required, and non-empty, when the task grants
+// github.read; refused without it, so an unused list can't sit in a scope.
+const MAX_GITHUB_REPOS = 20;
+function githubScopeError(inputs, required) {
+  const list = inputs?.github;
+  const grants = (required || []).includes('github.read');
+  if (list == null) return grants ? 'github.read needs inputs.github: the "owner/name" repositories it may read' : null;
+  if (!grants) return 'inputs.github is only for a task that grants github.read';
+  const { parseRepo } = require('../adapters/github');
+  if (!Array.isArray(list) || !list.length || list.length > MAX_GITHUB_REPOS || list.some(r => !parseRepo(r))) {
+    return `inputs.github must list 1–${MAX_GITHUB_REPOS} repositories as "owner/name"`;
+  }
+  if (new Set(list.map(r => r.toLowerCase())).size !== list.length) return 'inputs.github lists a repository twice';
+  return null;
+}
+
 // The ordered [{ name, model? }] a policy asks for, or null for "any
 // configured driver, in config order".
 function driverOrder(policy = {}) {
@@ -103,4 +120,4 @@ function driverOrder(policy = {}) {
   return null;
 }
 
-module.exports = { SCOPE_KEYS, scopeOf, scopeHash, scopeChanged, assertApprovedScope, policyError, driverOrder };
+module.exports = { SCOPE_KEYS, scopeOf, scopeHash, scopeChanged, assertApprovedScope, policyError, githubScopeError, driverOrder };

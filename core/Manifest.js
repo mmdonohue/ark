@@ -13,6 +13,7 @@ const ServicesAdapter  = require('../adapters/services');
 const LLMAdapter       = require('../adapters/llm');
 const HarnessAdapter   = require('../adapters/harness');
 const SandboxAdapter   = require('../adapters/sandbox');
+const GitHubAdapter    = require('../adapters/github');
 const RemoteAdapter    = require('../adapters/remote');
 
 class Manifest {
@@ -47,6 +48,7 @@ class Manifest {
     this.register('llm',      new LLMAdapter(this.config.llm         || {}));
     this.register('harness',  new HarnessAdapter(this.config.harness || {}));
     this.register('sandbox',  new SandboxAdapter(this.config.sandbox || {}));
+    this.register('github',   new GitHubAdapter(this.config.github || {}));
 
     // Connect all adapters that have a connect() method
     await Promise.all(

@@ -40,6 +40,7 @@ const ApprovalActions  = require('../actions/ApprovalActions');
 const VesselActions    = require('../actions/VesselActions');
 const WorkspaceActions = require('../actions/WorkspaceActions');
 const SandboxActions   = require('../actions/SandboxActions');
+const GitHubActions    = require('../actions/GitHubActions');
 const HostActions      = require('./hostActions');
 const vesselMode       = require('../utils/vesselMode');
 
@@ -165,6 +166,12 @@ const ACTION_REGISTRY = {
   'workspace.recover':     { capability: 'workspace.recover', handler: WorkspaceActions.recover },
   'workspace.cleanup':     { capability: 'workspace.cleanup', handler: WorkspaceActions.cleanup },
   'sandbox.exec':          { capability: 'sandbox.exec', handler: SandboxActions.exec },
+  // Read-only GitHub through the host's gh login — see actions/GitHubActions.js.
+  'github.repo':           { capability: 'github.read', handler: GitHubActions.repo },
+  'github.pulls':          { capability: 'github.read', handler: GitHubActions.pulls },
+  'github.pull':           { capability: 'github.read', handler: GitHubActions.pull },
+  'github.issues':         { capability: 'github.read', handler: GitHubActions.issues },
+  'github.issue':          { capability: 'github.read', handler: GitHubActions.issue },
 
   // Scheduled intent — see actions/EventActions.js. Nothing here executes;
   'event.list':            { capability: 'artifact.read',    handler: EventActions.list },

@@ -218,7 +218,7 @@ test('missing binary and a "not found" shim are unavailable, and fail over', asy
   const r = await h.run(req());
   assert.equal(r.driver, 'claude');
   assert.deepEqual(r.attempts.map(a => a.code), ['HARNESS_UNAVAILABLE', 'HARNESS_UNAVAILABLE', null]);
-  assert.deepEqual(await h.capabilities(), ['repo.read', 'code.review', 'report.write', 'artifact.read', 'ledger.read', 'task.propose']);
+  assert.deepEqual(await h.capabilities(), ['repo.read', 'code.review', 'report.write', 'artifact.read', 'ledger.read', 'task.propose', 'github.read']);
 });
 
 test('no drivers configured: every capability is unavailable', async () => {
@@ -572,8 +572,13 @@ test('callback: wrong token is 401, ungranted action is 403 and recorded as deni
 
 test('capability → action grant is read-only plus task.propose', () => {
   const { _internals: HA } = require('../actions/HarnessActions');
-  const all = Object.values(HA.CAPABILITY_ACTIONS).flat();
-  assert.ok(all.every(a => /\.(search|get|list|events\.list)$/.test(a) || a === 'task.propose'), all.join(','));
+  const { ACTION_REGISTRY } = require('../core/dispatch');
+  for (const [grant, actions] of Object.entries(HA.CAPABILITY_ACTIONS)) {
+    for (const a of actions) {
+      const cap = ACTION_REGISTRY[a]?.capability;
+      assert.ok(cap === 'task.propose' || /\.read$/.test(cap || ''), `${grant} → ${a} (${cap})`);
+    }
+  }
 });
 
 test('MCP shim: initialize, tools/list and tools/call forwarded with the bearer token', async () => {

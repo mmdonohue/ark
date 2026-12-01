@@ -76,7 +76,7 @@ const READ_ONLY_CAPS = ['repo.read', 'code.review', 'report.write'];
 // Reached through the ark MCP shim (req.mcp), which both CLIs can load.
 // What the agent can actually do there is the task's grant, enforced by
 // the callback in HarnessActions — these only say the driver can carry it.
-const ARK_CAPS = ['artifact.read', 'ledger.read', 'task.propose'];
+const ARK_CAPS = ['artifact.read', 'ledger.read', 'task.propose', 'github.read'];
 // req.mode 'workspace_write': file tools may edit inside cwd (an approved
 // worktree) and nothing else. Commands still never run here; the agent runs
 // them through sandbox.exec on the MCP tool.
