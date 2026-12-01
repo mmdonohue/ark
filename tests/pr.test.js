@@ -36,8 +36,10 @@ fs.writeFileSync(COPILOT, `#!/usr/bin/env node
 if (process.argv.includes('--version')) { console.log('copilot 1.0.106'); process.exit(0); }
 process.stdin.resume(); process.stdin.on('end', () => {
   const fs = require('fs');
-  fs.writeFileSync('file.txt', 'changed by the agent\\n');
-  fs.writeFileSync('new.txt', 'a new file\\n');
+  if (!fs.existsSync(${JSON.stringify(path.join(S, 'noop'))})) {
+    fs.writeFileSync('file.txt', 'changed by the agent\\n');
+    fs.writeFileSync('new.txt', 'a new file\\n');
+  }
   const ev = (type, data) => console.log(JSON.stringify({ type, data }));
   ev('assistant.message', { content: 'Changed file.txt, added new.txt' });
   console.log(JSON.stringify({ type: 'result', exitCode: 0 }));
@@ -57,10 +59,11 @@ const pulls = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : 
 const method = args[args.indexOf('--method') + 1];
 const target = args.find(a => a.startsWith('repos/'));
 if (method === 'GET') {
-  const head = new URLSearchParams(target.split('?')[1] || '').get('head');
-  process.stdout.write(JSON.stringify(pulls.filter(p => 'acme:' + p.head.ref === head)));
+  const q = new URLSearchParams(target.split('?')[1] || '');
+  process.stdout.write(JSON.stringify(pulls.filter(p => 'acme:' + p.head.ref === q.get('head') && (q.get('state') === 'all' || p.state === q.get('state')))));
   process.exit(0);
 }
+if (fs.existsSync(path.join(S, 'post500'))) { process.stderr.write('gh: Server Error (HTTP 500)\\n'); process.exit(1); }
 const field = k => { const a = args.find(x => x.startsWith(k + '=')); return a && a.slice(k.length + 1); };
 const pr = { number: pulls.length + 1, html_url: 'https://github.com/acme/app/pull/' + (pulls.length + 1), draft: true, state: 'open',
   head: { ref: field('head') }, base: { ref: field('base') }, title: field('title') };
@@ -91,19 +94,23 @@ before(async () => {
 });
 after(() => { _reset(); fs.rmSync(TMP, { recursive: true, force: true }); });
 
-let task = null, attempt = 0;
-// A provisioned workspace with one finished agent run → its review.
-async function reviewed() {
-  if (!task) {
-    task = (await run('task.propose', { project_id: project.id, title: 'Change file.txt', description: 'Make the change',
-      inputs: { project_repositories: ['app'], workspace: { mode: 'implementation_worktree', repository_id: repo.id, alias: 'app', path: REPO, base_sha: sha } },
-      required_capabilities: ['workspace.provision', 'repo.write'], execution_policy: { sandbox: SANDBOX, drivers: ['copilot'] } })).data.task;
-    await run('task.approve', { task_id: task.id });
-  }
-  const w = (await run('workspace.provision', { task_id: task.id, attempt: ++attempt })).data.workspace;
-  const review = (await run('harness.run', { task_id: task.id, workspace_id: w.id })).data.review;
-  return { w, review };
+async function newTask(title = 'Change file.txt') {
+  const t = (await run('task.propose', { project_id: project.id, title, description: 'Make the change',
+    inputs: { project_repositories: ['app'], workspace: { mode: 'implementation_worktree', repository_id: repo.id, alias: 'app', path: REPO, base_sha: sha } },
+    required_capabilities: ['workspace.provision', 'repo.write'], execution_policy: { sandbox: SANDBOX, drivers: ['copilot'] } })).data.task;
+  await run('task.approve', { task_id: t.id });
+  return t;
 }
+let task = null, attempt = 0;
+const agentRun = async (t, w) => (await run('harness.run', { task_id: t.id, workspace_id: w.id })).data.review;
+// A provisioned workspace with one finished agent run → its review.
+async function reviewed(t = null) {
+  if (!t) t = task ||= await newTask();
+  const w = (await run('workspace.provision', { task_id: t.id, attempt: ++attempt })).data.workspace;
+  return { w, review: await agentRun(t, w) };
+}
+const flag = (name, on = true) => (on ? fs.writeFileSync(path.join(S, name), '1') : fs.rmSync(path.join(S, name), { force: true }));
+const gh = () => require('../core/Packet').service('github');
 const wsState = async id => (await Artifact.findById(id, OWNER)).get('context');
 
 test('needs a github.com remote on the repository', async () => {
@@ -176,6 +183,79 @@ test('owner only: never an agent, a cycle or a lower rank', async () => {
   await assert.rejects(run('github.open_pr', { review_id: task.id }), e => e.code === 'REVIEW_NOT_FOUND');
   const { _internals: { CAPABILITY_ACTIONS } } = require('../actions/HarnessActions');
   assert.ok(!Object.values(CAPABILITY_ACTIONS).flat().includes('github.open_pr'), 'no grant reaches it');
+});
+
+test('a push outage keeps the claim; the retry pushes the same commit', async () => {
+  const { w, review } = await reviewed();
+  const base = gh().pushBase;
+  gh().pushBase = 'https://127.0.0.1:1/';
+  try {
+    await assert.rejects(run('github.open_pr', { review_id: review.id }), e => e.code === 'NETWORK_UNAVAILABLE' && e.category === 'network');
+  } finally { gh().pushBase = base; }
+  const held = await wsState(w.id);
+  assert.equal(held.state, 'published');
+  assert.equal(held.publication.state, 'committed');
+  const out = (await run('github.open_pr', { review_id: review.id })).data;
+  assert.equal(out.publication.commit, held.publication.commit);
+  assert.equal(git(BARE, 'rev-parse', `refs/heads/${w.context.branch}`), held.publication.commit);
+});
+
+test('a push that fails for good undoes the claim, so the workspace is not stuck', async () => {
+  const { w, review } = await reviewed();
+  const base = gh().pushBase;
+  gh().pushBase = `file://${TMP}/nowhere/`;
+  try {
+    await assert.rejects(run('github.open_pr', { review_id: review.id }), e => e.code === 'PUSH_FAILED');
+  } finally { gh().pushBase = base; }
+  const c = await wsState(w.id);
+  assert.equal(c.state, 'ready');
+  assert.equal(c.publication, null);
+  assert.equal(c.last_publish_failure.code, 'PUSH_FAILED');
+  assert.equal((await run('github.open_pr', { review_id: review.id })).data.publication.state, 'opened', 'it can try again');
+});
+
+test('a failed PR create resumes from the pushed branch', async () => {
+  const { w, review } = await reviewed();
+  flag('post500');
+  try {
+    await assert.rejects(run('github.open_pr', { review_id: review.id }), e => e.code === 'PROVIDER_UNAVAILABLE');
+  } finally { flag('post500', false); }
+  assert.equal((await wsState(w.id)).publication.state, 'pushed');
+  const out = (await run('github.open_pr', { review_id: review.id })).data;
+  assert.equal(out.publication.state, 'opened');
+  const mine = JSON.parse(fs.readFileSync(path.join(S, 'pulls.json'), 'utf8')).filter(p => p.head.ref === w.context.branch);
+  assert.equal(mine.length, 1);
+});
+
+test('a closed PR for the branch is not the one asked for', async () => {
+  const { w, review } = await reviewed();
+  const file = path.join(S, 'pulls.json');
+  const pulls = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify([...pulls, { number: 900, html_url: 'closed', state: 'closed', draft: true, head: { ref: w.context.branch } }]));
+  const out = (await run('github.open_pr', { review_id: review.id })).data;
+  assert.notEqual(out.pull.number, 900);
+  assert.equal(out.pull.state, 'open');
+});
+
+test('a workspace publishes one review; a no-change review and a re-approved task are refused', async () => {
+  const t = task;
+  const w = (await run('workspace.provision', { task_id: t.id, attempt: ++attempt })).data.workspace;
+  const first = await agentRun(t, w);
+  const second = await agentRun(t, w);
+  await run('github.open_pr', { review_id: second.id });
+  await assert.rejects(run('github.open_pr', { review_id: first.id }), e => e.code === 'ALREADY_PUBLISHED');
+
+  flag('noop');
+  let empty;
+  try { empty = await reviewed(); } finally { flag('noop', false); }
+  await assert.rejects(run('github.open_pr', { review_id: empty.review.id }), e => e.code === 'NOTHING_TO_PUBLISH');
+  assert.equal((await wsState(empty.w.id)).state, 'ready');
+
+  const t2 = await newTask('Scope moves');
+  const { review } = await reviewed(t2);
+  await run('task.revise', { task_id: t2.id, changes: { constraints: { note: 'changed' } } });
+  await run('task.approve', { task_id: t2.id });
+  await assert.rejects(run('github.open_pr', { review_id: review.id }), e => e.code === 'TASK_SCOPE_CHANGED');
 });
 
 test('push failures: network and provider outages, auth, and a branch that holds other work', () => {
