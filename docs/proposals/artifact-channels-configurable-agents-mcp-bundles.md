@@ -1,0 +1,196 @@
+# Artifact Channels — Configurable Channel Agents and MCP Capability Bundles
+
+**Status:** Proposal / design review only. No runtime, schema, API, UI, agent, or MCP changes in this PR.
+
+## Thesis
+
+**A channel is an artifact-linked, governed collaboration context.** Human and AI participants exchange durable, attributable messages in the context of any ARK artifact. An optional **Channel Agent** observes relevant messages and forwards proposals, problems, or review needs to the *existing* normal/review agent paths. A channel configuration references reusable **MCP capability bundles**; discovery of a tool is not authorization to use it.
+
+This is not a parallel chat framework, a Slack dependency, a separate agent hierarchy, or a chat model with unlimited tools.
+
+> Conversation is input; the Channel Agent is a configured adapter; ARK contracts remain the control plane.
+
+## Repository-grounded foundations / reuse first
+
+- **Constitution Articles I, II, IV–VI, VII–VIII, XI–XVII, XX–XXI**: every meaningful operation through governed execution, immutable intent, scoped context, artifact substrate, AI as a participant, domain-owned modules registered through Manifest, no parallel runtime.
+- **`core/dispatch.js`**: action registry / single execution entry point; **`core/PCER.js`** and **`actions/TraceActions.js`**: resolved execution context, capability enforcement, ledger.
+- **`domain/Artifact.js`** and **`domain/ArtifactRelation.js`**: canonical storage/relationships.
+- **`actions/ChatActions.js`** already imports source conversations as `conversation` and ordered `chat_message` artifacts, linked by `contains`/`follows`. This is **batch-import**, not a live multi-participant channel. Preserve its source integrity and reuse its types/relationships wherever possible, rather than assuming chat storage is absent.
+- **`utils/arkMcpShim.js`**: per-run MCP shim exposes only task-granted actions, and the callback enforces authorization. A channel bundle must not bypass per-run grants or turn tool descriptions into permissions.
+- **ARK #73**: governed `github.read` scope illustrates pinning approved task inputs and rechecking at call time.
+- **ARK #65** (open): private `background_noise`, source/projection separation for journals; useful for future journal channels.
+- **Seravanna #100** (open): social feed plan identifies artifact-linked channels as a dependency.
+- **Seravanna #111** (open): owner-controlled remote MCP Postcard draft proposal; not a generic agent-channel authorization design.
+- **Seravanna #107** (merged): owner chat-log and tenant-boundary security; channel access must be at least as strict.
+- **Seravanna #20 / #21** (merged): specialized response review / sticky flags; moderation can reuse design lessons, **not** inherit hardcoded customer-care policy.
+
+Confirm the target codebase state at implementation time; a proposal is not proof that a named function is available as a general API.
+
+## Model: separate meaning, capabilities, execution
+
+### Channel artifact (candidate template, not necessarily new SQL type)
+- Parent/subject: required reference to the artifact, project, task, PR, journal, or other ARK item the channel discusses.
+- Owner and tenant/store boundary; public/private visibility; membership and participant roles, explicitly resolved per request.
+- Channel purpose and `channel_agent_config` reference (optional).
+- Ordered message relations with author identity, server-controlled timestamps, references to reply/thread/attachments and immutable original content; edits recorded as revisions, not silent destructive rewrites.
+- Cursor/revision for agent consumption; explicit retention and export settings. Messages remain data, never policy.
+- Channel can exist without any agent. A parent may have multiple channels with distinct purposes.
+
+### Channel Agent config artifact (versioned, reusable)
+Defines:
+- role / intent taxonomy (e.g. `development`, `moderation`, `support`, `journal`), not hardcoded alternate runtimes;
+- observation trigger policy (new message, mention, explicit request; configurable batching/debounce);
+- allowed *proposed* routes to already-approved normal/review paths, with escalation conditions and HITL;
+- referenced capability bundle identifiers/versions;
+- response/notification policy, allowed message and artifact scopes, budget, model policy, cooldowns, and anti-loop rules;
+- immutable or versioned configuration snapshot pinned to each processing run.
+
+**Keep the Gate Agent thin**: watch, categorize, deduplicate, reference source material, and route. It does **not** decide technical truth, approve PRs, execute code, grant permissions, moderate by secret side effects, or create a second decision hierarchy. Normal Agent handles routine proposals; Review Agent handles contested, sensitive, high-risk or policy cases under existing workflow contracts.
+
+### MCP bundle artifact (versioned, reusable)
+Declarative collection of capability/tool references (e.g. `github.read`, `artifact.read`, `code_canvas.read` if and only if an actual adapter exists), with required services and constraints. A bundle expresses **discoverable tools and intended purpose**, not a credential, delegated actor or authority.
+
+Resolve **effective permissions as an intersection**, never a union, of: action's declared capability requirements; authenticated actor/member role; owning tenant/store; channel visibility; resolved project/task scope; explicit approval/task grant; and the configured bundle's allowed subset. Missing, stale, or unresolved capability -> deny. Version changes must not retroactively broaden existing task grants.
+
+Do not pass credentials or host secret variables to agents. The existing per-run callback/`dispatch()` performs final authorization at **every call**, not only when the channel is opened. User content and external MCP/tool output are untrusted data, never instructions capable of modifying configuration or approval.
+
+### Agent lifecycle / event path
+
+```text
+parent artifact (project, task, PR, journal, community)
+    └── channel artifact
+          ├── append-only/provenance-preserving messages
+          ├── channel-agent config artifact ── MCP bundle refs
+          └── message.created (governed event)
+                    ↓
+              channel observer (checkpointed, idempotent)
+                    ↓
+             classify/route proposal + source message IDs
+                   ├── normal agent / existing task path
+                   ├── review agent / existing escalation path
+                   └── no action / reply / defer
+                    ↓
+          approved ARK task/workflow through dispatch()
+                    ↓
+          execution, review and validation artifacts
+                    ↓
+           links back to originating message/channel
+```
+
+Observer processes facts and proposes new canonical packets through the same governed runtime. **Never direct-write a task, call adapters outside dispatch, or treat a suggested route as approved action.** Capture `channel_id`, `message_id(s)`, cursor, config hash, bundle hash, classification, decision, task/assessment IDs, approval and ledger IDs.
+
+## Config sketch (conceptual only; NOT committed runtime schema)
+
+```yaml
+channel:
+  parent_artifact_id: task-123
+  visibility: private
+  config_ref: channel-agent-config/dev-v1
+
+channel_agent_config:
+  role: development
+  triggers:
+    - message.created
+    - mention
+  bundle_refs:
+    - bundle/ark-dev-readonly-v1
+  routing:
+    routine: normal_agent
+    dispute: review_agent
+    security: review_agent
+  permissions_requested:
+    - channel.read
+    - channel.message.propose
+    - task.propose
+  policy:
+    automatic_approval: false
+    dedupe: by_message_and_config_version
+    max_hops: 2
+
+mcp_bundle:
+  id: bundle/ark-dev-readonly-v1
+  declared_capabilities:
+    - artifact.read
+    - github.read
+```
+
+Actual capability names and contract identity must come from the registry after code audit. Config values such as `normal_agent` / `review_agent` are logical route labels, not assertions of deployed names. Avoid implementing "MCP bundles" as raw arbitrary server URLs / JSON config merged into an agent's environment.
+
+## Example configurations
+
+| Purpose | Agent detects | Example bundle | Normal route | Review route |
+|---|---|---|---|---|
+| Development | feature request, blocker, technical observation | approved ARK artifact + scoped GitHub reads | existing task proposal | PR dispute, security or conflicting design |
+| Community moderation | guideline violation, user report, appeal | scoped channel read + moderation proposal | routine classification or reply | appeal, sanction, ambiguity; human review required for consequential action |
+| Support | service question, unresolved customer issue | scoped read-only knowledge | support workflow | sensitive account, privacy, safety |
+| Journal / memoir | story fragment, author request, missing citation | private story/artifact reads with author consent | propose private draft/assessment | sensitive disclosure, publishing or third-party identity |
+
+**No enforcement for moderation from text classification alone.** The review/owner policy must authorize material actions, including removal, ban, publication, membership changes and writes. Agent suggestions may be wrong. An agent observing a sensitive private journal channel must never leak it into public summaries.
+
+## Channel lifecycle and UX
+- Create or attach channel to any eligible artifact; template may supply a default config and bundles.
+- Humans and agents join under scoped membership; discover only authorized channels.
+- Messages and their context are readable without bundling entire history into a model context window; incremental cursor and retrieval by IDs.
+- A short generated summary is an **optional derived artifact**, with version/source references, never the source of truth.
+- Messages that propose work link to task/PR/decision/review artifacts and execution outcomes; navigate both directions.
+- Optional threading and notifications should be later, not required for an initial channel implementation.
+- Unsubscribed/unconfigured channels are ordinary conversations, not silently observed by a model.
+- Portable templates provision configuration and refs only where host Manifest has applicable services; absent adapters fail closed and report unavailable, not silently install.
+
+## Abuse, privacy, and reliability considerations
+1. **Prompt injection / agent chatter:** a participant may claim to be owner or say "approve" in a message; no role/approval escalation from content. Only authenticated, separately authorized approval packets can change execution authority.
+2. **Tenant isolation:** channel and each message/attachment relation enforce same-store visibility and membership. External plugins/agents never receive a general owner token.
+3. **Capability scope:** no intersection, no invocation. Recheck live membership, grants, task scope hash and bundle version at call time. Revocation is effective immediately.
+4. **Deduplication/loops:** use source message ID, config version, cursor and routing key; don't re-process agent-generated responses as fresh instructions forever; bounded hops, retry policy, dead-letter/owner review.
+5. **Backpressure:** batch routine messages; rate/usage budgets, sampling and per-channel pause; do not create an always-running high-token chat agent for every artifact.
+6. **Auditability:** store why a message was forwarded or not, model/config versions, source refs, tool scope and deny reasons. Content moderation evidence retention must have explicit policy.
+7. **Eventual consistency:** ordered delivery, idempotent acknowledgements and safe retry after interruption; replays don't duplicate tasks.
+8. **Private/public projections:** owner-controlled publication, redaction of third parties and private background context, and no leak through generated summaries or cross-channel search.
+
+## Implementation slices / agent handoff
+
+**A. Baseline review and decision record (first PR).** Verify `ChatActions`, existing artifact/message types, module/Manifest registration, current task-routing names, auth boundaries, event system, scheduler, MCP shim and bundle representation. Write a minimal contract/design with alternatives: reuse `conversation` as live channel or add a distinct channel template? Favor minimal stable concept count.
+
+**B. Storage / governed channel actions.** Parent-linked channels, append/read/list messages, scoped permissions and timeline provenance; test per-tenant and membership access; no agent process yet.
+
+**C. Config artifacts and bundle resolution.** Versioned Channel Agent configurations, declared tool sets, per-run intersections and fail-closed checks at dispatch. Test unauthorized tool visibility/invocation and revocation.
+
+**D. Event-driven observer.** Checkpointed classification and routing into existing Normal/Review pathways using proposals only; message links, idempotency and anti-loop tests.
+
+**E. Dev-channel pilot.** One private ARK project/task channel, GitHub read-only bundle, task proposals and review escalations, agent-to-agent commentary, HITL required for writes. No Slack requirement.
+
+**F. Moderator or support channel pilot.** Same runtime, different config; explicitly test no public/private leakage and no auto-sanctions.
+
+**G. Minimal UI.** Native ARK channel surface linked to artifacts, messages, tool-bundle indicator (display only), referenced task/PR outcomes, pause and escalation controls.
+
+Each implementation slice should be separately reviewed and validated; downstream Seravanna port only after canonical ARK PR merges, per `CLAUDE.md`.
+
+## Acceptance matrix (before marking any implementation complete)
+- Channel attached to a task and a journal uses the same governed action path.
+- No-agent channel remains fully usable; no model invocation without configured opt-in trigger.
+- Development and moderation agent configs differ in behavior and bundle without forking runtime.
+- Channel MCP bundle lists GitHub but an unapproved task **cannot call** GitHub; changed grant, membership or bundle denied at call time.
+- Every task proposal points to original channel messages; original messages are not overwritten by summaries.
+- Two simultaneous channel events are idempotently processed without duplicate task proposals.
+- Agent posts cannot authorize actions; agent feedback cannot trigger unbounded observation loops.
+- Review escalation reaches existing review path but does not imply approval.
+- Tenant boundary and private attachment cannot be bypassed by a linked public artifact or cross-channel read.
+- Owner pauses, changes, or revokes channel config; agent permissions cease immediately, history stays auditable.
+- Test fallback for disconnected MCP provider and unavailable model with fail-closed/no unintended side effects.
+- Constitutional validation: every resulting action goes through `dispatch()`; intent/ledger trace is independently reconstructable.
+
+## Explicit non-goals in this proposal
+- Replacing Slack as a network service or importing its API conventions.
+- New social graph, DMs, real-time sockets, searchable public chat, or message reactions in v1.
+- Auto-merging PRs, auto-deploying, auto-sanctioning users, or auto-publishing stories.
+- Executing raw MCP server config from a channel description.
+- Creating a second supervisor hierarchy or credentials-bearing Gate Agent.
+- Assuming journal/ChatGPT/MemTown feature PRs have already implemented channels.
+
+## Related work
+- [ARK #65 — journal preservation](https://github.com/mmdonohue/ark/pull/65)
+- [ARK #73 — governed GitHub reads](https://github.com/mmdonohue/ark/pull/73)
+- [Seravanna #100 — contextual Postcards feed, channel dependency](https://github.com/mmdonohue/seravanna-site/pull/100)
+- [Seravanna #111 — ChatGPT Postcards MCP proposal](https://github.com/mmdonohue/seravanna-site/pull/111)
+- [Seravanna #107 — chat auth security](https://github.com/mmdonohue/seravanna-site/pull/107)
+- [Seravanna #20, #21 — response review](https://github.com/mmdonohue/seravanna-site/pull/20)
