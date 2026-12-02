@@ -60,7 +60,7 @@ No dedicated Mission Zero bypass of `dispatch()`. The narrowly-scoped first-acto
 
 A host can seed a store from a template and invite another user to accept the store owner role. Record the provisioning actor, intended owner, and any retained host-admin or editor grants explicitly. Store creation and initial role assignment are governed actions. Ownership of existing artifacts follows its own contract.
 
-A template may supply a default `theme.md`. The provisioning actor may select a different brief for this store. Mission Zero shows the selected brief and its source in the provisioning preview. On approval, pin a store-scoped revision as part of the provisioning result and record it in the ledger. Each seeded store resolves its own selected revision.
+The host can keep a curated collection of named Markdown theme files, such as `garden-editorial.md` and `desert-modern.md`. Mission Zero lists the available presets by filename and shows the selected brief and its source in the provisioning preview. The template may supply a default, and the host may supply a separate brief. On approval, copy the selected file into the new store as its base `theme.md`. Pin the copied store-scoped revision and record the source filename and revision in the ledger. The store can revise its copy independently. Changes to a preset apply to future selections; existing stores keep their copy.
 
 ARK Publish receives the pinned brief as design input and records its revision on generated previews. A revised brief creates a new preview for the store owner to approve before it goes public. Command Center may opt into the same brief when operating in that store. Treat the Markdown as design input within the consumer's existing scope and capabilities. The format, styling generation, and consumer integration can be specified in a follow-up proposal.
 
@@ -93,7 +93,7 @@ The active selection may be UI/session state. The execution binding must be reso
 
 ## Acceptance scenarios
 
-- An authorized host seeds two stores from one portfolio template, selects different theme briefs, and invites the intended owners. After acceptance, each store previews only its own pinned brief. Retrying provisioning preserves the selected revision and role grants. Publishing a revised preview requires approval in the affected store.
+- An authorized host seeds two stores from one portfolio template, selects different presets by filename, and invites the intended owners. After acceptance, each store has its own `theme.md` and previews only its pinned brief. Editing a source preset leaves both seeded copies intact. Retrying provisioning preserves the selected revision and role grants. Publishing a revised preview requires approval in the affected store.
 
 - An actor in personal context switches to a farm they are authorized to operate; their farm views and pipelines appear without a runtime restart or code fork.
 - The same actor cannot see or operate an unrelated organization's artifacts merely by changing a context ID or reusing a prior role/rank.
