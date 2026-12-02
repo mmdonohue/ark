@@ -58,6 +58,8 @@ No dedicated Mission Zero bypass of `dispatch()`. The narrowly-scoped first-acto
 
 ### Seed a store for another user with a design brief
 
+Current baseline: Mission Control loads a bundled `/app.css` from `ui/index.html`. Its default design tokens are authored in `ui/app.css`. Template inheritance and resolving a store’s pinned `theme.md` are proposed capabilities.
+
 A host can seed a store from a template and invite another user to accept the store owner role. Record the provisioning actor, intended owner, and any retained host-admin or editor grants explicitly. Store creation and initial role assignment are governed actions. Ownership of existing artifacts follows its own contract.
 
 The host can keep a curated collection of named Markdown theme files, such as `garden-editorial.md` and `desert-modern.md`. Mission Zero lists the available presets by filename and shows the selected brief and its source in the provisioning preview. A template inherits its parent template’s theme unless it declares its own. During store provisioning, resolve the selected template’s effective theme as the default. An explicit preset or custom brief selected for the store takes precedence. On approval, copy the selected file into the new store as its base `theme.md`. Pin the copied store-scoped revision and record the source filename and revision in the ledger. The store can revise its copy independently. Changes to a preset apply to future selections; existing stores keep their copy.
