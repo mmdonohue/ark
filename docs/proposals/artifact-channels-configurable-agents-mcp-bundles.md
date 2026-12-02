@@ -18,6 +18,7 @@ This is not a parallel chat framework, a Slack dependency, a separate agent hier
 - **`actions/ChatActions.js`** already imports source conversations as `conversation` and ordered `chat_message` artifacts, linked by `contains`/`follows`. This is **batch-import**, not a live multi-participant channel. Preserve its source integrity and reuse its types/relationships wherever possible, rather than assuming chat storage is absent.
 - **`utils/arkMcpShim.js`**: per-run MCP shim exposes only task-granted actions, and the callback enforces authorization. A channel bundle must not bypass per-run grants or turn tool descriptions into permissions.
 - **ARK #73**: governed `github.read` scope illustrates pinning approved task inputs and rechecking at call time.
+- **`actions/RepositoryActions.js` and `utils/taskScope.js`**: repository artifacts, project repository inheritance (`inputs.project_repositories`), effective-scope hashing, and separate `inputs.github` remote GitHub read grants. Channel repository binding must reuse these task semantics.
 - **ARK #65** (open): private `background_noise`, source/projection separation for journals; useful for future journal channels.
 - **Seravanna #100** (open): social feed plan identifies artifact-linked channels as a dependency.
 - **Seravanna #111** (open): owner-controlled remote MCP Postcard draft proposal; not a generic agent-channel authorization design.
@@ -35,6 +36,38 @@ Confirm the target codebase state at implementation time; a proposal is not proo
 - Ordered message relations with author identity, server-controlled timestamps, references to reply/thread/attachments and immutable original content; edits recorded as revisions, not silent destructive rewrites.
 - Cursor/revision for agent consumption; explicit retention and export settings. Messages remain data, never policy.
 - Channel can exist without any agent. A parent may have multiple channels with distinct purposes.
+
+### Repository binding — follow the existing task configuration
+
+A **development channel declares the repository scope in its channel configuration**, using the *same repository artifacts and effective-scope rules as tasks*, not a new GitHub-only setting.
+
+ARK already models project-owned `repository` artifacts with `alias`, local `path`, `default_branch`, and optional `remote` (`actions/RepositoryActions.js`). Tasks can opt into `inputs.project_repositories: 'all'` or a list of aliases; `effectiveContext()` resolves these into `inputs.repositories`. At task approval time, the **effective** scope (including inherited repositories) is hashed; a project repository change requires revision and renewed approval. Separately, remote GitHub reads use `inputs.github: ['owner/name']` and require `github.read` (`utils/taskScope.js`). These are distinct mechanisms and must not be conflated.
+
+**Proposal:** a channel configuration supports a `repository_scope` reference resolved from parent project repository artifacts (e.g. `project_repositories: ['ark-core']`), or a directly associated repository artifact when there is no parent project. For a developer channel, the selected repo anchors discussion, retrieval, issue/PR links, and the scope **proposed** when the Gate Agent creates a task. If multiple repositories are authorized, the config may name multiple aliases; default should be narrow, rather than assume unrestricted project access.
+
+**The channel does not itself approve tasks or convey repository write access.** When it proposes a task, map its repository context into the *existing* task input contract; resolve and pin effective scope through existing task approval. For remote GitHub reads, an authorized mapping to `inputs.github` must be explicit and independently checked. Changes to project repositories, channel bindings or MCP bundle versions cannot silently expand approved agent scope. Existing task approvals and `github.read`/`repo.write` constraints remain binding.
+
+Example (design sketch, not a currently accepted ARK schema):
+
+```yaml
+channel:
+  parent_artifact_id: project-123
+  config_ref: channel-agent-config/dev-v1
+  repository_scope:
+    project_repositories: [ark-core] # aliases of project repository artifacts
+  # Alternate when no parent project: repository_artifact_id: repo-artifact-123
+
+# If channel discussion becomes a task proposal, use existing task fields:
+task:
+  inputs:
+    project_repositories: [ark-core]
+    # github: ['mmdonohue/ark'] only if remote read separately required/approved
+  required_capabilities:
+    - artifact.read
+    # - github.read only for approved remote reads
+```
+
+**Implementation review question:** should a channel refer directly to a repository artifact, or mirror the task's `inputs.project_repositories` opt-in syntax? Prefer reusing `effectiveContext()` or extracting its reusable resolver, not duplicating repository inheritance logic. Test the case where the repository remote or path changes between posting a message, proposing a task, and its actual execution. The conversation may survive that change; an old approval must not gain access to the new repository.
 
 ### Channel Agent config artifact (versioned, reusable)
 Defines:
@@ -157,7 +190,7 @@ Actual capability names and contract identity must come from the registry after 
 
 **D. Event-driven observer.** Checkpointed classification and routing into existing Normal/Review pathways using proposals only; message links, idempotency and anti-loop tests.
 
-**E. Dev-channel pilot.** One private ARK project/task channel, GitHub read-only bundle, task proposals and review escalations, agent-to-agent commentary, HITL required for writes. No Slack requirement.
+**E. Dev-channel pilot.** One private ARK project/task channel **bound to an existing project repository artifact/alias via the task-style repository configuration**, optional approved GitHub read-only bundle, task proposals inheriting the correctly resolved repository scope, review escalations, agent-to-agent commentary, HITL required for writes. No Slack requirement.
 
 **F. Moderator or support channel pilot.** Same runtime, different config; explicitly test no public/private leakage and no auto-sanctions.
 
@@ -167,6 +200,8 @@ Each implementation slice should be separately reviewed and validated; downstrea
 
 ## Acceptance matrix (before marking any implementation complete)
 - Channel attached to a task and a journal uses the same governed action path.
+- A dev channel selects repository alias(es) from its parent project; resulting tasks follow existing `inputs.project_repositories` resolution and approval semantics, not bespoke channel-to-GitHub permissions.
+- A changed or removed project repository invalidates any stale approved task scope; it does not silently retarget the agent or grant new read/write access.
 - No-agent channel remains fully usable; no model invocation without configured opt-in trigger.
 - Development and moderation agent configs differ in behavior and bundle without forking runtime.
 - Channel MCP bundle lists GitHub but an unapproved task **cannot call** GitHub; changed grant, membership or bundle denied at call time.
