@@ -39,11 +39,13 @@ Confirm the target codebase state at implementation time; a proposal is not proo
 
 ### Repository binding — follow the existing task configuration
 
-A **development channel declares the repository scope in its channel configuration**, using the *same repository artifacts and effective-scope rules as tasks*, not a new GitHub-only setting.
+A channel's **repository binding is optional**. When present, a development channel declares its repository scope in its channel configuration, using the *same repository artifacts and effective-scope rules as tasks*, not a new GitHub-only setting. An ordinary conversation, journal, support or moderation channel can have no repository and still function normally.
 
 ARK already models project-owned `repository` artifacts with `alias`, local `path`, `default_branch`, and optional `remote` (`actions/RepositoryActions.js`). Tasks can opt into `inputs.project_repositories: 'all'` or a list of aliases; `effectiveContext()` resolves these into `inputs.repositories`. At task approval time, the **effective** scope (including inherited repositories) is hashed; a project repository change requires revision and renewed approval. Separately, remote GitHub reads use `inputs.github: ['owner/name']` and require `github.read` (`utils/taskScope.js`). These are distinct mechanisms and must not be conflated.
 
 **Proposal:** a channel configuration supports a `repository_scope` reference resolved from parent project repository artifacts (e.g. `project_repositories: ['ark-core']`), or a directly associated repository artifact when there is no parent project. For a developer channel, the selected repo anchors discussion, retrieval, issue/PR links, and the scope **proposed** when the Gate Agent creates a task. If multiple repositories are authorized, the config may name multiple aliases; default should be narrow, rather than assume unrestricted project access.
+
+**No repository means no repository-scoped development MCP capabilities.** Do not load or advertise a dev bundle that assumes a repository, including repo workspace tooling, PR operations, code review or scoped GitHub reads, when the channel has no valid repository binding. Other explicitly permitted bundles (e.g. chat moderation or support knowledge) remain available. A role name such as `development` alone cannot grant a dev tool. If a bundle contains both general and repo-bound tools, filter the repo-bound tools out (or reject the bundle, based on configured policy) and make the missing binding visible; fail closed on attempted invocation. A channel acquiring a repository later must go through governed config update and any required task reapproval; do not silently upgrade active agent capabilities.
 
 **The channel does not itself approve tasks or convey repository write access.** When it proposes a task, map its repository context into the *existing* task input contract; resolve and pin effective scope through existing task approval. For remote GitHub reads, an authorized mapping to `inputs.github` must be explicit and independently checked. Changes to project repositories, channel bindings or MCP bundle versions cannot silently expand approved agent scope. Existing task approvals and `github.read`/`repo.write` constraints remain binding.
 
@@ -53,7 +55,7 @@ Example (design sketch, not a currently accepted ARK schema):
 channel:
   parent_artifact_id: project-123
   config_ref: channel-agent-config/dev-v1
-  repository_scope:
+  repository_scope: # OPTIONAL — omit for ordinary chat/moderation/support
     project_repositories: [ark-core] # aliases of project repository artifacts
   # Alternate when no parent project: repository_artifact_id: repo-artifact-123
 
@@ -190,7 +192,7 @@ Actual capability names and contract identity must come from the registry after 
 
 **D. Event-driven observer.** Checkpointed classification and routing into existing Normal/Review pathways using proposals only; message links, idempotency and anti-loop tests.
 
-**E. Dev-channel pilot.** One private ARK project/task channel **bound to an existing project repository artifact/alias via the task-style repository configuration**, optional approved GitHub read-only bundle, task proposals inheriting the correctly resolved repository scope, review escalations, agent-to-agent commentary, HITL required for writes. No Slack requirement.
+**E. Dev-channel pilot.** One private ARK project/task channel **optionally bound to an existing project repository artifact/alias via task-style repository configuration**. When no repository is bound, it can converse and propose general tasks, but repository-specific development MCP tools are unavailable. With a valid binding and approvals, add a scoped GitHub read-only bundle, task proposals inheriting the correctly resolved repository scope, review escalations, agent-to-agent commentary, HITL required for writes. No Slack requirement.
 
 **F. Moderator or support channel pilot.** Same runtime, different config; explicitly test no public/private leakage and no auto-sanctions.
 
@@ -200,6 +202,8 @@ Each implementation slice should be separately reviewed and validated; downstrea
 
 ## Acceptance matrix (before marking any implementation complete)
 - Channel attached to a task and a journal uses the same governed action path.
+- A channel with **no repository** works for ordinary conversation and eligible non-development bundles, but does **not** discover, advertise, or invoke repository-dependent development MCP tools.
+- Adding a repository to an existing channel requires a governed configuration change and must not expand any active agent run's already-approved tools.
 - A dev channel selects repository alias(es) from its parent project; resulting tasks follow existing `inputs.project_repositories` resolution and approval semantics, not bespoke channel-to-GitHub permissions.
 - A changed or removed project repository invalidates any stale approved task scope; it does not silently retarget the agent or grant new read/write access.
 - No-agent channel remains fully usable; no model invocation without configured opt-in trigger.
