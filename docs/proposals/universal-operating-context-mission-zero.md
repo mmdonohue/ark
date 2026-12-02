@@ -56,6 +56,14 @@ A single identity may access many contexts; a context may offer several vessels;
 
 No dedicated Mission Zero bypass of `dispatch()`. The narrowly-scoped first-actor/bootstrap exception must be reviewed and bounded rather than repurposed.
 
+### Seed a store for another user with a design brief
+
+A host can seed a store from a template and invite another user to accept the store owner role. Record the provisioning actor, intended owner, and any retained host-admin or editor grants explicitly. Store creation and initial role assignment are governed actions. Ownership of existing artifacts follows its own contract.
+
+A template may supply a default `theme.md`. The provisioning actor may select a different brief for this store. Mission Zero shows the selected brief and its source in the provisioning preview. On approval, pin a store-scoped revision as part of the provisioning result and record it in the ledger. Each seeded store resolves its own selected revision.
+
+ARK Publish receives the pinned brief as design input and records its revision on generated previews. A revised brief creates a new preview for the store owner to approve before it goes public. Command Center may opt into the same brief when operating in that store. Treat the Markdown as design input within the consumer's existing scope and capabilities. The format, styling generation, and consumer integration can be specified in a follow-up proposal.
+
 ## Context-switch contract (candidate, not an implemented API)
 
 A switch request names a **target** operating context; ARK resolves it against the authenticated actor and policy. It returns the authorized selection and permitted view descriptors (or denies with a traceable outcome). Selection does not mutate underlying artifact ownership and should not depend on trusting a caller-provided `store_id` or rank.
@@ -84,6 +92,8 @@ The active selection may be UI/session state. The execution binding must be reso
 **Phase 4 — Mission Zero.** Build the onboarding helper on top of these capabilities. Discover real domain profiles, preview a plan, collect approval and provision the initial vessels; support a return/resume after interruption.
 
 ## Acceptance scenarios
+
+- An authorized host seeds two stores from one portfolio template, selects different theme briefs, and invites the intended owners. After acceptance, each store previews only its own pinned brief. Retrying provisioning preserves the selected revision and role grants. Publishing a revised preview requires approval in the affected store.
 
 - An actor in personal context switches to a farm they are authorized to operate; their farm views and pipelines appear without a runtime restart or code fork.
 - The same actor cannot see or operate an unrelated organization's artifacts merely by changing a context ID or reusing a prior role/rank.
