@@ -436,3 +436,20 @@ it unless overridden.
 - **One review per workspace:** a workspace publishes one review. After that
   it is `published` and takes no more agent runs or sandbox commands; the
   task records `pull_request`.
+
+## Embedding ARK in a separate application
+
+Install ARK as a package dependency. For local development use
+`npm install /path/to/ark`. Pin a release or Git revision for a deployed
+consumer. Import `bootstrap` and `dispatch` from the package root
+(`require('ark')`). These are the supported entry points for initializing and
+running an embedded domain. ARK initializes one runtime per process when the
+host explicitly calls `bootstrap`.
+
+Pass the storage configuration and any domain action and capability
+declarations to `bootstrap`. The host resolves the actor and store from its
+trusted identity boundary before calling `dispatch({ action, payload }, ctx)`.
+Keep those values out of caller-controlled request payloads. Host actions use
+the same dispatch and ledger pipeline as ARK actions. See
+[the external consumer test](tests/external-consumer.test.js) for a small
+example that writes an artifact, checks a capability, and reads the ledger.
