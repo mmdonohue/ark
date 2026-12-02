@@ -292,11 +292,12 @@ test('release-build: a second platform joins the same release; a different chann
   build('0.4.0', out);
   // Another platform's bundle, as if built on that machine.
   const m = JSON.parse(fs.readFileSync(path.join(out, 'release.json'), 'utf8'));
-  m.platforms['linux-x64'] = { file: 'ark-0.4.0-linux-x64.tar.gz', sha256: 'c'.repeat(64), size: 99 };
+  const otherPlatform = PLATFORM === 'linux-x64' ? 'darwin-arm64' : 'linux-x64';
+  m.platforms[otherPlatform] = { file: `ark-0.4.0-${otherPlatform}.tar.gz`, sha256: 'c'.repeat(64), size: 99 };
   fs.writeFileSync(path.join(out, 'release.json'), JSON.stringify(m));
   build('0.4.0', out);
   const merged = JSON.parse(fs.readFileSync(path.join(out, 'release.json'), 'utf8'));
-  assert.deepEqual(Object.keys(merged.platforms).sort(), ['linux-x64', PLATFORM].sort(), 'both platforms in one release');
+  assert.deepEqual(Object.keys(merged.platforms).sort(), [otherPlatform, PLATFORM].sort(), 'both platforms in one release');
   assert.equal(merged.released_at, m.released_at, 'same release, not a new one');
   assert.equal(release.verifySignature(fs.readFileSync(path.join(out, 'release.json')), fs.readFileSync(path.join(out, 'release.json.sig')), [ENTRY]), 'test-key', 're-signed after the merge');
 
