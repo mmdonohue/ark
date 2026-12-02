@@ -66,6 +66,12 @@ The host can keep a curated collection of named Markdown theme files, such as `g
 
 ARK Publish receives the pinned brief as design input and records its revision on generated previews. A revised brief creates a new preview for the store owner to approve before it goes public. Command Center may opt into the same brief when operating in that store. Treat the Markdown as design input within the consumer's existing scope and capabilities. The format, styling generation, and consumer integration can be specified in a follow-up proposal.
 
+### Theme-aware templates
+
+A template declares its theme support in its metadata, including an optional default brief and which styling inputs it accepts, such as color, typography, and spacing. Child templates inherit these declarations unless they override them. Mission Zero shows the effective theme and its source when previewing a template.
+
+When rendering a store preview, pass the store's pinned theme revision and its resolved styling inputs explicitly to the template renderer. Theme-aware templates use those inputs for their supported styles and keep their own defaults for unspecified values. Templates without theme support keep their bundled styles. Record both the template and theme revisions on the generated preview. A theme change can generate a new preview using the same template and content.
+
 ## Context-switch contract (candidate, not an implemented API)
 
 A switch request names a **target** operating context; ARK resolves it against the authenticated actor and policy. It returns the authorized selection and permitted view descriptors (or denies with a traceable outcome). Selection does not mutate underlying artifact ownership and should not depend on trusting a caller-provided `store_id` or rank.
@@ -94,6 +100,8 @@ The active selection may be UI/session state. The execution binding must be reso
 **Phase 4 — Mission Zero.** Build the onboarding helper on top of these capabilities. Discover real domain profiles, preview a plan, collect approval and provision the initial vessels; support a return/resume after interruption.
 
 ## Acceptance scenarios
+
+- Render the same theme-aware portfolio template and content with two store themes. The previews reflect the declared theme inputs, and each records its own theme revision alongside the same template revision. A template without theme support renders with its existing defaults.
 
 - An authorized host seeds two stores from one portfolio template, selects different presets by filename, and invites the intended owners. After acceptance, each store has its own `theme.md` and previews only its pinned brief. Also seed a store without selecting a preset from a child template that inherits its parent’s theme. Verify the inherited brief is copied to the store and the provisioning record identifies its source. Editing a source preset or parent template leaves existing seeded copies intact. Retrying provisioning preserves the selected revision and role grants. Publishing a revised preview requires approval in the affected store.
 
