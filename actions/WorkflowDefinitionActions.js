@@ -32,7 +32,7 @@ const EDITABLE = ['title', 'description', 'inputs', 'steps'];
 // Actions an automated step may name: everything dispatch() can route.
 function _registered() {
   const { ACTION_REGISTRY } = require('../core/dispatch');
-  const HostActions = require('../core/HostActions');
+  const HostActions = require('../core/hostActions');
   return new Set(Object.keys(HostActions.merged(ACTION_REGISTRY)));
 }
 
