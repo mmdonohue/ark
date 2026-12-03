@@ -84,10 +84,22 @@ Build acceptance evidence on existing task/review and usage artifacts. Separate 
 ### PR 4: Independent review / governance
 Add second-evaluator requirement for selected high-risk tasks, human sign-off and specific blockers for security/privacy changes. Keep legal compliance decisions human-owned. Workflows and PR intent still use their existing governed actions.
 
+#### PR validation artifact
+
+Record each completed validation as an ARK artifact linked to the PR, reviewed commit, and validation task or run. The PR shows a short verdict with a link to the underlying record.
+
+- **Revision reviewed.** Record the repository, PR number, and exact head commit SHA reviewed.
+- **Rules applied.** Record the ARK Constitution version (for example, `0.3.0`), a SHA-256 hash of the exact constitution content used, and the source revision. Record the applicable rule references alongside each finding.
+- **Verifier.** Record the actual provider and model ID that produced the review, plus the run reference. Preserve the implementation model and any human decision as separately attributed records. Where independent review is required, apply the existing task policy to determine whether that verifier qualifies.
+- **Outcome.** Record the verdict, findings, and links to supporting evidence and test runs. Any reused test result must meet the applicability and freshness rules in [#78](https://github.com/mmdonohue/ark/pull/78) and link to the original run.
+
+A new head commit or change to the required constitution revision requires a new validation result before the PR can show a current pass. Earlier results remain linked for audit. Missing or blocked verification is visible as pending or blocked.
+
 ### PR 5: Pilot with Seravanna
 Use the *read-only* portions of Seravanna issue #85 (Pixel inventory and data flow audit) with no real personal health data. Compare Copilot-accessible models, potentially DeepSeek, against incumbent on the same snapshot and evidence rubric. Capture accuracy, cost/requests, runtime, and denials. Do not permit any agent to deploy or modify production.
 
 ## Validation / acceptance
+- A PR validation result shows the exact commit, constitution version and hash, actual verifier model, verdict, and evidence. Advancing the PR head or changing the required constitution revision makes the old result historical and leaves current validation pending.
 - Existing manually ordered driver configuration and fallback pass unchanged regression tests.
 - Unknown/unavailable models are rejected or skipped transparently; no silent substitution.
 - A risk policy cannot grant more permissions than actor/task authorization; run-time narrowing remains intact.
