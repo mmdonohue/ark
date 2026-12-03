@@ -1,29 +1,53 @@
 'use strict';
 
-// Every relative require() names its file with the exact letter case on disk.
-// macOS resolves a wrong case anyway; Linux (CI, a server, a vessel's host)
-// does not, so a mismatch only shows up there, at the moment that code runs.
+// Every relative require() names a file that exists, with the exact letter
+// case it has on disk. macOS resolves a wrong case anyway; Linux (CI, a
+// server, a vessel's host) does not, so a mismatch only shows up there, at
+// the moment that code runs. The lookup walks directory listings itself
+// (never fs.existsSync, which follows the filesystem's own case rules), so
+// the check reports the same thing on either kind of filesystem.
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
 
-// Whether every segment of p exists with exactly this case.
-function exactCase(p) {
+// Finds p by listing each directory on the way: → 'exact' when every
+// segment matches as written, 'case' when one only matches ignoring case,
+// null when it isn't there at all (or isn't a file).
+function locate(p) {
   let cur = path.parse(p).root;
+  let exact = true;
   for (const part of path.relative(cur, p).split(path.sep)) {
-    if (!fs.readdirSync(cur).includes(part)) return false;
-    cur = path.join(cur, part);
+    let entries;
+    try {
+      entries = fs.readdirSync(cur);
+    } catch {
+      return null;
+    }
+    let name = entries.find(e => e === part);
+    if (name === undefined) {
+      name = entries.find(e => e.toLowerCase() === part.toLowerCase());
+      if (name === undefined) return null;
+      exact = false;
+    }
+    cur = path.join(cur, name);
   }
-  return true;
+  return fs.statSync(cur).isFile() ? (exact ? 'exact' : 'case') : null;
 }
 
-function resolveFile(from, spec) {
+// Node's order for a relative specifier: the path, then .js, .json, then a
+// directory's index.js. The first that exists (in any case) is what it means.
+function resolve(from, spec) {
   const base = path.resolve(path.dirname(from), spec);
-  return [base, `${base}.js`, `${base}.json`, path.join(base, 'index.js')].find(c => fs.existsSync(c) && fs.statSync(c).isFile()) || null;
+  for (const candidate of [base, `${base}.js`, `${base}.json`, path.join(base, 'index.js')]) {
+    const found = locate(candidate);
+    if (found) return found;
+  }
+  return null;
 }
 
 function sources(dir, out = []) {
@@ -36,13 +60,47 @@ function sources(dir, out = []) {
   return out;
 }
 
-test('relative requires match the case of the files they name', () => {
-  const wrong = [];
-  for (const file of sources(ROOT)) {
+// A require that leaves the package (services/supabase.js reaching the host
+// app's own client when ARK is embedded as backend/ark, or the host-file
+// example) names the host's files, which aren't here to find.
+const outside = (root, file, spec) => path.relative(root, path.resolve(path.dirname(file), spec)).startsWith('..');
+
+function check(root, { skip = [] } = {}) {
+  const wrongCase = [];
+  const missing = [];
+  for (const file of sources(root)) {
+    if (skip.includes(file)) continue;
     for (const m of fs.readFileSync(file, 'utf8').matchAll(/require\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g)) {
-      const target = resolveFile(file, m[1]);
-      if (target && !exactCase(target)) wrong.push(`${path.relative(ROOT, file)}: require('${m[1]}')`);
+      const found = resolve(file, m[1]);
+      const where = `${path.relative(root, file)}: require('${m[1]}')`;
+      if (found === 'case') wrongCase.push(where);
+      else if (!found && !outside(root, file, m[1])) missing.push(where);
     }
   }
-  assert.deepEqual(wrong, []);
+  return { wrongCase, missing };
+}
+
+test('relative requires name files that exist, in the case they have on disk', () => {
+  const { wrongCase, missing } = check(ROOT, { skip: [__filename] }); // this file's fixtures are strings
+  assert.deepEqual(wrongCase, [], 'case differs from the file on disk');
+  assert.deepEqual(missing, [], 'no such file');
+});
+
+test('the check finds a case mismatch and a missing file the same way on any filesystem', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'require-case-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'core'));
+    fs.writeFileSync(path.join(dir, 'core', 'hostActions.js'), '');
+    fs.writeFileSync(path.join(dir, 'a.js'), [
+      "require('./core/hostActions');",
+      "require('./core/HostActions');",
+      "require('./core/gone');",
+      "require('../host-app/supabase');", // outside the package: the host's, not checked for existence
+    ].join('\n'));
+    const { wrongCase, missing } = check(dir);
+    assert.deepEqual(wrongCase, ["a.js: require('./core/HostActions')"]);
+    assert.deepEqual(missing, ["a.js: require('./core/gone')"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
