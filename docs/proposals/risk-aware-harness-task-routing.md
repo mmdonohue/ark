@@ -84,6 +84,12 @@ Build acceptance evidence on existing task/review and usage artifacts. Separate 
 ### PR 4: Independent review / governance
 Add second-evaluator requirement for selected high-risk tasks, human sign-off and specific blockers for security/privacy changes. Keep legal compliance decisions human-owned. Workflows and PR intent still use their existing governed actions.
 
+#### Constitution context for sandboxed agent sessions
+
+At launch, the harness resolves the authorized ARK Constitution revision outside the writable worktree, verifies its content hash, and loads the document into the agent's session context before sending task instructions. Apply this to every sandboxed agent session, including implementation, independent review, and new sessions created by fallback or retry. Before resuming a session, verify it was initialized with the revision pinned for the run. Block the launch or resume with a specific reason if the required text cannot be loaded or verified, or if the adapter cannot establish the session context.
+
+Record the source revision, version, and hash on the run. The reviewer uses this record to identify the Constitution it applied. Keep capabilities, workspace scope, and approvals enforced at the runtime boundary. Session context gives the model the rules it should work under.
+
 #### PR validation artifact
 
 Record each completed validation as an ARK artifact linked to the PR, reviewed commit, and validation task or run. The PR shows a short verdict with a link to the underlying record.
@@ -99,6 +105,7 @@ A new head commit or change to the required constitution revision requires a new
 Use the *read-only* portions of Seravanna issue #85 (Pixel inventory and data flow audit) with no real personal health data. Compare Copilot-accessible models, potentially DeepSeek, against incumbent on the same snapshot and evidence rubric. Capture accuracy, cost/requests, runtime, and denials. Do not permit any agent to deploy or modify production.
 
 ## Validation / acceptance
+- A sandboxed implementation or review session receives the pinned Constitution before task instructions. Missing or mismatched policy blocks execution. Fallback initializes the replacement session with the same pinned revision.
 - A PR validation result shows the exact commit, constitution version and hash, actual verifier model, verdict, and evidence. Advancing the PR head or changing the required constitution revision makes the old result historical and leaves current validation pending.
 - Existing manually ordered driver configuration and fallback pass unchanged regression tests.
 - Unknown/unavailable models are rejected or skipped transparently; no silent substitution.
