@@ -13,6 +13,10 @@ Render a journal-derived vlog to an MP4 that preserves the author's narration an
 
 Offer a captions-and-music export using the timed transcript and an approved soundtrack attached to the same journal. The original narration remains private and is omitted from this export. Preserve the same visual cues for photos, title cards, or video clips and the same subtitle offsets, including any intro shift. The narration clock continues to define timing even when the narration audio is muted. Render readable subtitles into the MP4. Allow the author to preview the complete mix before approving publication.
 
+### Multiple tracks
+
+Resolve ordered soundtrack assignments from the pinned timeline revision. Start each track at its assigned frame or range start, let it continue across frames in that range, and cut it at the end of the assignment. Leave unassigned spans silent and leave the visual and subtitle timing intact. Verify exports with two distinct tracks and an unassigned frame using synthetic audio, including a boundary between tracks.
+
 ## Acceptance
 
 Render the same journal with narration and with captions over music. Verify the visual cuts and subtitle intervals match, the music plays in the second export, and the original voice is absent from that export.
