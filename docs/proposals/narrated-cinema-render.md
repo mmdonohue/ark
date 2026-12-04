@@ -9,7 +9,13 @@ Render a journal-derived vlog to an MP4 that preserves the author's narration an
 - Save the MP4 as media on a Cinema artifact and link that artifact to the vlog revision, source media and render outcome. Use the pinned input set for idempotent retries. Failed renders are retryable and only successful outputs are playable.
 - Keep the derivative private by default. The source journal and audio stay subject to their own permissions. Soundtrack mixing can follow the related Seravanna #105 proposal.
 
+## Subtitles and music
+
+Offer a captions-and-music export using the timed transcript and an approved soundtrack attached to the same journal. The original narration remains private and is omitted from this export. Preserve the same visual cues for photos, title cards, or video clips and the same subtitle offsets, including any intro shift. The narration clock continues to define timing even when the narration audio is muted. Render readable subtitles into the MP4. Allow the author to preview the complete mix before approving publication.
+
 ## Acceptance
+
+Render the same journal with narration and with captions over music. Verify the visual cuts and subtitle intervals match, the music plays in the second export, and the original voice is absent from that export.
 Use an automated synthetic tone and visibly distinct frames to check MP4 streams, duration, timing around cuts, end hold, and intro offset. Verify an existing silent reel still renders and a render cannot resolve a different store's source audio.
 
 ## Sequence
