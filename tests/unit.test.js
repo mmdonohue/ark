@@ -602,6 +602,49 @@ test('SqliteAdapter: JSON path filters, insert().select().single(), is/not null'
 });
 
 
+test('SqliteAdapter: .or() takes the PostgREST logic ARK writes: visibility for a non-owner, word search', async () => {
+  const os = require('os');
+  const SqliteAdapter = require('../adapters/sqlite');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-sqlite-test-'));
+  const adapter = new SqliteAdapter(path.join(tmpRoot, 'ark.sqlite'));
+  await adapter.connect();
+  const db = adapter.raw;
+  const titles = r => { assert.equal(r.error, null, r.error?.message); return r.data.map(x => x.title).sort(); };
+  try {
+    await db.from('artifacts').insert([
+      { store_id: 1, artifact_type: 'note', title: 'Public',  body: 'Open Garden notes', context: { visibility: 'public' } },
+      { store_id: 1, artifact_type: 'note', title: 'Splash',  body: 'locked', context: { visibility: 'private', display: true } },
+      { store_id: 1, artifact_type: 'note', title: 'Private', body: 'garden secrets', context: { visibility: 'private' } },
+      { store_id: 2, artifact_type: 'note', title: 'Other store', context: { visibility: 'public' } },
+    ]);
+
+    // Artifact.query below owner rank, with includeDisplayedPrivate (ark.list).
+    const splash = await db.from('artifacts').select('*').eq('store_id', 1)
+      .or('context->>visibility.eq.public,and(context->>visibility.eq.private,context->>display.eq.true)');
+    assert.deepEqual(titles(splash), ['Public', 'Splash'], 'ANDed with store_id; and(...) nests; JSON true reads as "true"');
+
+    // artifact.search: each word in title, summary or body, any case.
+    const words = await db.from('artifacts').select('*').eq('store_id', 1)
+      .or('title.ilike.%garden%,summary.ilike.%garden%,body.ilike.%garden%')
+      .or('title.ilike.%OPEN%,summary.ilike.%OPEN%,body.ilike.%OPEN%');
+    assert.deepEqual(titles(words), ['Public'], 'two .or() calls are both required');
+    assert.deepEqual(titles(await db.from('artifacts').select('*').or('title.ilike.*splash*')), ['Splash'], '* is a wildcard');
+
+    assert.deepEqual(titles(await db.from('artifacts').select('*').or('summary.is.null,title.eq.nobody').eq('store_id', 2)), ['Other store']);
+    assert.deepEqual(titles(await db.from('artifacts').select('*').or('body.not.is.null').eq('store_id', 1)), ['Private', 'Public', 'Splash']);
+    assert.deepEqual(titles(await db.from('artifacts').select('*').or('or(title.eq.Public,title.eq.Private),title.eq.none')), ['Private', 'Public']);
+
+    // Anything it can't read is an error, never a wrong filter.
+    for (const bad of ['title.fts.garden', 'title.eq', 'and(title.eq.a', 'title.is.true', 'title.not.eq.a', '']) {
+      const r = await db.from('artifacts').select('*').or(bad);
+      assert.match(r.error?.message || '', /not supported|can't read|unbalanced|only "is.null"|no conditions/, bad);
+    }
+  } finally {
+    adapter.db.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
 // ── RuleEvaluator ─────────────────────────────────────────────────────────────
 
 const { evaluateRules } = require('../core/RuleEvaluator');
@@ -1622,4 +1665,21 @@ test('hostActions: capabilities follow the declared policy — rank floor, guest
   } finally {
     HostActions._reset();
   }
+});
+
+test('hostActions: a name with more than two parts gets its capability (memtown.catalog.list)', () => {
+  try {
+    HostActions.register({
+      actions: { 'shop.orders.list': { capability: 'shop.read', handler: noop } },
+      capabilities: { 'shop.read': { min_rank: 10 } },
+    }, { coreActions: CORE_ACTIONS, coreCapabilities: coreCaps() });
+    // resolveScope passes domain, verb (first two parts) and the full name.
+    assert.deepEqual(TA._defaultCapabilities('shop', 'orders', 10, 'shop.orders.list'), ['shop.read']);
+    assert.deepEqual(TA._defaultCapabilities('shop', 'orders', 0, 'shop.orders.list'), [], 'still under its policy');
+    assert.deepEqual(TA._defaultCapabilities('shop', 'orders', 10, 'shop.orders'), [], 'a shorter name is another action');
+  } finally {
+    HostActions._reset();
+  }
+  // Core's three-part actions keep resolving as before.
+  assert.ok(TA._defaultCapabilities('artifact', 'events', 100, 'artifact.events.list').includes('artifact.read'));
 });
