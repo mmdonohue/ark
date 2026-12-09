@@ -264,6 +264,14 @@ These settings are private to the viewer. They do not notify the selected person
 
 Acceptance: switch one participant among the four settings. Verify that Engaged turns on alerts, Compatriots persists a personal like, Experts surfaces authorized contributions with source links, and Not vibing collapses messages and suppresses alerts. Clear the setting to restore the normal view. Verify that the participant's other chats and other viewers' timelines are unaffected.
 
+### Owner-curated sort
+
+The chat owner can choose Chronological or Owner-curated as the default view for public replies. Owner-curated promotes **Experts**, then **Engaged**, then **Compatriots**, then unclassified replies. Keep chronological order within each group. Collapse replies from participants the owner marked **Not vibing** in the curated view. Viewers can reveal collapsed replies or switch to Chronological. This is a display choice and leaves moderation status and direct-link access intact.
+
+Use the owner's categories to compute the public sort without exposing the private relationship labels. Explain that enabling the curated view makes prioritization and collapsing visible. Apply authorization before sorting. Whispers remain in the viewer's authorized chronological timeline and do not affect public ordering.
+
+Acceptance: verify the group order and stable chronological ties, reveal a collapsed reply, switch to Chronological, and confirm the same public reply is accessible by direct link in both views.
+
 ### One timeline with scoped visibility
 
 Use distinct, theme-aware bubble background colors for public messages and DMs. Label a private bubble “Whisper to [recipient]” or “Whisper from [sender]” as appropriate. Preview the same color and audience label in the composer before sending.
