@@ -11,7 +11,13 @@ ARK hosts need repeatable test users before inviting real people. Provide a reus
 
 ## Synthetic account IDs
 
-Give each synthetic account a stable, searchable fixture ID ending in `-syn`, such as `baja-rider-syn`. Use that convention in test listings and logs. If the canonical actor ID must stay a UUID, use the suffix on the fixture ID or handle. Reserve that namespace for the fixture provisioner. For authorization, cleanup, and exclusion from production analytics, use the trusted synthetic marker and seed scope.
+| Field | Purpose |
+|---|---|
+| `id` | Canonical UUID. Preserve the existing type and use it for API lookups and relationships. |
+| `fixture_key` | Stable, human-readable key reserved for the fixture provisioner, such as `baja-rider-syn`. Use it in test listings, logs, and repeatable seeding within its seed and store scope. |
+| `is_synthetic` | Trusted marker set by the authorized fixture provisioner. Use it with the actor's seed and store scope for fixture filtering, cleanup, and production analytics exclusion. |
+
+A suffix match alone cannot establish fixture ownership or grant authority. Existing actors continue to work with their UUIDs and are treated as regular actors unless explicitly marked. Test that a repeated seed reuses the same actor UUID, that ordinary actor lookups still accept that UUID, and that a name ending in `-syn` cannot opt an ordinary actor into fixture privileges or cleanup.
 
 ## First pilot: MemTown residents
 
