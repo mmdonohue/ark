@@ -120,15 +120,14 @@ async function list(ctx, payload, packet) {
     }
 
     // A viewer below rank 100 counts, and gets fallback covers from, only
-    // the public members ark.get will show them.
+    // the members ark.get will show them (public, or their own).
     if ((ctx.rank ?? 0) < 100 && memberIdsByArk.size) {
-      const { data: publicRows } = await Artifact.db
+      const { data: memberRows } = await Artifact.db
         .from('artifacts')
-        .select('id')
-        .in('id', [...new Set([...memberIdsByArk.values()].flat())])
-        .eq('context->>visibility', 'public');
-      const publicIds = new Set((publicRows || []).map(r => r.id));
-      for (const [arkId, ids] of memberIdsByArk) memberIdsByArk.set(arkId, ids.filter(id => publicIds.has(id)));
+        .select('id, context, owner_id, created_by')
+        .in('id', [...new Set([...memberIdsByArk.values()].flat())]);
+      const seenIds = new Set((memberRows || []).filter(r => Artifact.canSee(r, ctx)).map(r => r.id));
+      for (const [arkId, ids] of memberIdsByArk) memberIdsByArk.set(arkId, ids.filter(id => seenIds.has(id)));
     }
 
     // "N artifacts" on the card should count what a viewer will actually
@@ -494,7 +493,7 @@ async function get(ctx, payload, packet) {
   // second ark.get per entry.
   const { data: publishedRels } = await Artifact.db
     .from('artifact_relations')
-    .select('target_artifact_id, metadata, artifacts!target_artifact_id(id, title, metadata, context)')
+    .select('target_artifact_id, metadata, artifacts!target_artifact_id(id, title, metadata, context, owner_id, created_by)')
     .eq('source_artifact_id', ark_id)
     .eq('relation_type', 'published_to')
     .order('created_at', { ascending: false });
@@ -544,7 +543,8 @@ async function get(ctx, payload, packet) {
 // relation touching the Ark itself, plus every relation among its direct
 // neighbors (so e.g. a `supersedes` chain between two member artifacts
 // shows up, not just their shared membership in the Ark). Same visibility
-// rule as ark.get: below rank 100 the Ark and each neighbor must be public.
+// rule as ark.get: below rank 100 the Ark must be public, and each neighbor
+// public or the viewer's own (Artifact.canSee).
 async function graph(ctx, payload, packet) {
   const { ark_id } = payload;
   if (!ark_id) throw new Error('ark_id is required');
@@ -576,7 +576,7 @@ async function graph(ctx, payload, packet) {
   const allIds = [ark_id, ...memberIds];
   const { data: allNodeRows } = await Artifact.db
     .from('artifacts')
-    .select('id, artifact_type, title, slug, status, context, summary, metadata, created_at, published_at, created_by')
+    .select('id, artifact_type, title, slug, status, context, summary, metadata, created_at, published_at, created_by, owner_id')
     .in('id', allIds);
   // A neighbor the viewer can't see is left out, with every edge touching it.
   const nodeRows = (allNodeRows || []).filter(n => Artifact.canSee(n, ctx));

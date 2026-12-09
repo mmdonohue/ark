@@ -681,11 +681,11 @@ async function toggleLike(ctx, payload, packet) {
   const { artifact_id, client_id, liked } = payload;
   if (!artifact_id || !client_id) throw new Error('artifact_id and client_id are required');
 
-  // Only what the viewer can see can be liked: ark.get shows a private
-  // member only to rank>=100, so a private id answers 404 like a missing one.
+  // Only what the viewer can see can be liked (Artifact.canSee, the rule
+  // ark.get applies to members), so a hidden id answers 404 like a missing one.
   const { data: row } = await Artifact.db
     .from('artifacts')
-    .select('id, inactive, store_id, context')
+    .select('id, inactive, store_id, context, owner_id, created_by')
     .eq('id', artifact_id)
     .maybeSingle();
   if (!row || row.inactive === true || (ctx.store_id && row.store_id !== ctx.store_id) || !Artifact.canSee(row, ctx)) {

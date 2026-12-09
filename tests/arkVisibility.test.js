@@ -122,3 +122,20 @@ test('ark.set_member_visibility: a protected member is skipped before anything i
   const { data } = await Artifact.db.from('artifacts').select('context').eq('id', workspace).single();
   assert.equal(data.context.visibility, 'private', 'the workspace is untouched');
 });
+
+test("below rank 100, an Ark's owner still sees their own private items in it", async () => {
+  const ark = (await run('ark.create', { title: 'Mine, public', visibility: 'public' }, READER)).data.ark.id;
+  const mine = (await run('artifact.create', { artifact_type: 'note', title: 'My draft', body: 'd', skip_default_placement: true }, READER)).data.artifact.id;
+  const theirs = (await run('artifact.create', { artifact_type: 'note', title: 'Admin draft', body: 'a', skip_default_placement: true })).data.artifact.id;
+  for (const id of [mine, theirs]) await run('ark.add_artifact', { ark_id: ark, artifact_id: id }, READER);
+
+  assert.deepEqual((await run('ark.get', { ark_id: ark }, READER)).data.artifacts.map(a => a.id), [mine], 'their own, not the admin\'s');
+  assert.equal((await run('ark.list', {}, READER)).data.arks.find(a => a.id === ark).artifact_count, 1);
+  const nodes = (await run('ark.graph', { ark_id: ark }, READER)).data.nodes.map(n => n.id);
+  assert.ok(nodes.includes(mine) && !nodes.includes(theirs));
+  assert.equal((await run('artifact.like', { artifact_id: mine, client_id: 'c2', liked: true }, READER)).ok, true);
+
+  assert.deepEqual((await run('ark.get', { ark_id: ark }, GUEST)).data.artifacts, [], 'a visitor sees neither');
+  const other = { ...READER, ark_actor_id: 'actor-other', user_id: 3 };
+  assert.deepEqual((await run('ark.get', { ark_id: ark }, other)).data.artifacts, [], 'nor does another user');
+});
