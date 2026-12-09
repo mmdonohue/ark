@@ -243,15 +243,15 @@ An artifact's current owner can enable chat and select a reply mode:
 
 Enforce the published state and participant scope on direct reads, public search, feed, catalog, and notifications. Changing a reply to private removes it from public views and limits it to its author and the authorized participants. Log moderation actions under the existing governance and retention rules. Switching modes applies to new replies. Previously private or queued replies require explicit approval to become public. An artifact must be public for its public chat content to be visible.
 
-### Send as DM
+### Whisper
 
-The artifact chat composer offers **Send as DM** when an eligible recipient is selected. Show the recipient and private audience before sending. Store the message in a private participant-scoped conversation linked to the artifact. Only the sender and selected recipient can retrieve it. Enforce the recipient's message preferences and applicable blocks on the server. Public and Moderated modes govern public replies. A DM never enters the public conversation or its moderation queue.
+The artifact chat composer offers **Whisper** when an eligible recipient is selected. Show the recipient and private audience before sending. Store the message in a private participant-scoped conversation linked to the artifact. Only the sender and selected recipient can retrieve it. Enforce the recipient's message preferences and applicable blocks on the server. Public and Moderated modes govern public replies. A DM never enters the public conversation or its moderation queue.
 
 Keep DMs, previews, and counts out of public views. A later owner does not inherit DM access. For the Tiny Dancer pilot, send Renee a private message from the sculpture's chat, reply as Renee, and verify that a visitor and a later owner cannot retrieve either message by direct ID.
 
 ### One timeline with scoped visibility
 
-Use distinct, theme-aware bubble background colors for public messages and DMs. Include a text label for the audience, with the recipient named on DMs. Preview the same color and audience label in the composer before sending.
+Use distinct, theme-aware bubble background colors for public messages and DMs. Label a private bubble “Whisper to [recipient]” or “Whisper from [sender]” as appropriate. Preview the same color and audience label in the composer before sending.
 
 Show public messages and authorized DMs together in chronological order in the artifact chat. Label DMs with their private audience. Keep authorization on the server and filter per viewer before ordering, pagination, previews, or counts so public readers see only public messages. A DM can optionally reference a public message the sender and recipient can read. Recheck access when resolving the reference and omit its preview if the public message is later hidden or deleted. A private reply does not become public through a reference.
 
