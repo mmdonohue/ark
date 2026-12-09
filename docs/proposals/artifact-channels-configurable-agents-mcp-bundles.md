@@ -234,10 +234,10 @@ Each implementation slice should be separately reviewed and validated; downstrea
 - [Seravanna #107 — chat auth security](https://github.com/mmdonohue/seravanna-site/pull/107)
 - [Seravanna #20, #21 — response review](https://github.com/mmdonohue/seravanna-site/pull/20)
 
-## Private gift and sale conversations
+## Gift and sale conversations
 
-A completed gift or sale may carry an optional note from the sender. When present, the note is the first message in a private thread attached to that individual artifact. The sender and verified recipient can read the note. The recipient can opt in to reply in the same thread. Reuse the transfer reference so retries create only one first message.
+A completed gift or sale may carry an optional note from the sender. It becomes the first message attached to the artifact. Show the sender the public default before they submit it. The opening note is publicly visible when the artifact is public, and the current owner can hide it or make it public again. Preserve the original text and attribution. A later transfer changes who controls visibility. Reuse the transfer reference so retries create only one opening note.
 
-Artifact publication and thread permissions are independent. The public artifact, catalog, search, notifications to nonparticipants, and public API projections must omit the note, replies, and thread previews. Enforce participant scope on direct message and thread reads as well. A later transfer does not add the next owner to earlier conversations. A collection-level owners chat has its own membership and access rules.
+Replies belong to a private conversation between the sender and verified recipient. Changing the opening note's visibility does not change reply access. Public artifact views, catalog, search and public API responses only show the opening note while both it and the artifact are public. Enforce participant access on direct reads of the private conversation. Later owners do not inherit private replies.
 
-Acceptance: transfer Tiny Dancer with a note, publish the sculpture, and reply as the verified recipient. Both participants can read the exchange. A public visitor and a later owner cannot retrieve it, including by direct thread ID.
+Acceptance: gift Tiny Dancer with an opening note. Publish the sculpture and reply as the recipient. A public visitor sees the opening note but cannot read the reply. The current owner can hide and restore the note. After another transfer, the new owner can manage the note's visibility but cannot read earlier private replies.
