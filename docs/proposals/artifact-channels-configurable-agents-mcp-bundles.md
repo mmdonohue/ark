@@ -249,11 +249,13 @@ The artifact chat composer offers **Whisper** when an eligible recipient is sele
 
 Keep DMs, previews, and counts out of public views. A later owner does not inherit DM access. For the Tiny Dancer pilot, send Renee a private message from the sculpture's chat, reply as Renee, and verify that a visitor and a later owner cannot retrieve either message by direct ID.
 
-### Live Whisper sender filter
+### Chat relationships and Whisper filtering
 
-Keep a private, reversible preference per recipient, sender, and artifact chat. **Not clocking this** softly fades that sender's current Whispers out of the recipient's timeline and collapses later Whispers from that sender without alerts while the filter is active. Provide a way to reveal the collapsed Whispers and clear the filter. **Engaged** restores the sender's Whispers to the recipient's view and opens a private reply composer. Neither action sends a receipt or changes the sender's view. Public replies remain visible according to normal channel policy. Keep underlying message order and use an immediate collapse when reduced motion is enabled.
+Select a participant from any reply to set a personal relationship for that chat: **Engaged**, **Compatriots**, **Experts**, or **Not vibing**. Store the selection privately per viewer, participant, and chat. Leave participants unclassified until the viewer makes a choice. Treat these as relationship labels with no effect on roles, verified expertise, or posting authority.
 
-Acceptance: mute one sender's Whispers, receive another Whisper from that sender, and verify that it stays out of the visible timeline and sends no alert. Another sender's Whispers and public replies continue to appear. Engage again and verify restored Whispers appear in their original chronological positions.
+Whispers inherit the viewer's relationship setting for the sender in that chat. **Not vibing** softly collapses that sender's existing Whispers and suppresses alerts for new ones while active. Offer a way to reveal collapsed messages and change or clear the relationship. Selecting **Engaged** restores the Whispers and may open the private reply composer when chosen from a Whisper. Compatriots and Experts are labels in the initial version. Public replies remain visible according to normal channel policy. Relationship changes send no receipt, are visible only to the viewer, and leave other chats unaffected. Preserve chronological position and use an immediate collapse with reduced motion.
+
+Acceptance: select Not vibing from a public reply, then verify that the participant's Whispers collapse and a new one sends no alert. The public reply remains visible and the same participant behaves normally in a second chat. Change the relationship to Engaged and verify the Whispers return in their original order.
 
 ### One timeline with scoped visibility
 
