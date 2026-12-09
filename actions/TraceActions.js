@@ -83,7 +83,7 @@ async function resolveScope(stageCtx, canonicalPacket, ep) {
       role:     { role: stageCtx.role, rank: stageCtx.rank },
       domain:   domain || null,
     },
-    capabilities: _defaultCapabilities(domain, verb, stageCtx.rank),
+    capabilities: _defaultCapabilities(domain, verb, stageCtx.rank, action),
   };
 }
 
@@ -210,7 +210,10 @@ const RANK_REQUIRED = {
 // a guest can hold at all.
 const GUEST_CAPABILITIES = new Set(['artifact.read', 'template.read', 'artifact.like']);
 
-function _defaultCapabilities(domain, verb, rank = null) {
+// action: the full name. A host action is found by it, so a name with more
+// than two parts (memtown.catalog.list) gets its capability; domain and verb
+// are its first two parts, which core's own rules key on.
+function _defaultCapabilities(domain, verb, rank = null, action = `${domain}.${verb}`) {
   const caps = [];
 
   if (domain === 'artifact' || domain === 'ark') {
@@ -328,7 +331,7 @@ function _defaultCapabilities(domain, verb, rank = null) {
 
   // A host action (ark.host.js) carries its own capability, under the policy
   // the host declared for it — core capabilities keep core's policy.
-  const hostAction = HostActions.get(`${domain}.${verb}`);
+  const hostAction = HostActions.get(action);
   if (hostAction && !caps.includes(hostAction.capability)) caps.push(hostAction.capability);
 
   const filtered = caps.filter(cap => {

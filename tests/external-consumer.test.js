@@ -24,8 +24,18 @@ test('an external package consumer runs a governed host action', (t) => {
       assert.equal(fs.existsSync('consumer.sqlite'), false);
       await bootstrap({
         db: { driver: 'sqlite', path: 'consumer.sqlite' },
-        capabilities: { 'example.write': { min_rank: 100 } },
+        capabilities: { 'example.write': { min_rank: 100 }, 'example.read': { min_rank: 10 } },
         actions: {
+          // Three-part name, read by a non-owner: ARK's visibility filter
+          // for them runs on SQLite.
+          'example.records.list': {
+            capability: 'example.read',
+            async handler(ctx) {
+              const result = await dispatch({ action: 'ark.list', payload: {} }, ctx);
+              assert.equal(result.ok, true, JSON.stringify(result));
+              return { data: { arks: result.data.arks.map(a => a.title) } };
+            },
+          },
           'example.record': {
             capability: 'example.write',
             async handler(ctx, payload) {
@@ -55,6 +65,16 @@ test('an external package consumer runs a governed host action', (t) => {
         action: 'ledger.get', payload: { ledger_id: recorded.meta.ledger_id },
       }, owner);
       assert.equal(ledger.data.ledger.action, 'example.record');
+
+      await dispatch({ action: 'ark.create', payload: { title: 'Shared', visibility: 'public' } }, owner);
+      await dispatch({ action: 'ark.create', payload: { title: 'Mine', visibility: 'private' } }, owner);
+      const reader = { ...owner, ark_actor_id: 'consumer-reader', role: 'USER', rank: 10 };
+      const listed = await dispatch({ action: 'example.records.list', payload: {} }, reader);
+      assert.deepEqual(listed.data.arks, ['Shared'], 'a non-owner sees only public Arks');
+      await assert.rejects(
+        dispatch({ action: 'example.records.list', payload: {} }, { ...reader, role: 'GUEST', rank: 0 }),
+        { status: 403 },
+      );
     }
 
     main().catch(error => {

@@ -4,8 +4,9 @@
 //
 // `raw` exposes a small subset of the Supabase/PostgREST chain API — only the
 // methods actually used across domain/actions/core (see grep inventory in the
-// ARK charter addendum). Postgres-only features (embedded relation selects,
-// `.or()`, `.overlaps()`, JSON-path `.filter()`) fail loudly with a clear
+// ARK charter addendum). `.or()` takes the PostgREST filter subset ARK writes
+// (see _parseLogic). Postgres-only features (embedded relation selects,
+// `.overlaps()`, other operators) fail loudly with a clear
 // "not supported in local sqlite mode" error instead of silently misbehaving.
 
 const fs     = require('fs');
@@ -314,7 +315,17 @@ class SqliteQueryBuilder {
     return this;
   }
 
-  or()       { this._unsupported = '.or() is not supported in local sqlite mode';       return this; }
+  // .or("a.eq.1,and(b.eq.2,c.is.null)"): any of the comma-separated
+  // conditions; and(...) / or(...) nest. ANDed with the other conditions,
+  // as PostgREST does.
+  or(expr) {
+    try {
+      this.conditions.push({ type: 'group', op: 'or', items: _parseLogic(String(expr)) });
+    } catch (err) {
+      this._unsupported = `.or("${expr}"): ${err.message}`;
+    }
+    return this;
+  }
   overlaps() { this._unsupported = '.overlaps() is not supported in local sqlite mode';  return this; }
 
   // ── Execution ───────────────────────────────────────────────────────────
@@ -322,29 +333,36 @@ class SqliteQueryBuilder {
   _buildWhere() {
     if (!this.conditions.length) return { sql: '', params: {} };
     const CMP = { eq: '=', neq: '!=', gt: '>', lt: '<', gte: '>=', lte: '<=' };
-    const parts  = [];
     const params = {};
     let n = 0;
 
-    for (const c of this.conditions) {
+    const render = c => {
+      if (c.type === 'group') {
+        return `(${c.items.map(render).join(c.op === 'or' ? ' OR ' : ' AND ')})`;
+      }
       const col = _colExpr(c.col);
       if (c.type === 'isnull' || c.type === 'notnull') {
-        parts.push(`${col} IS ${c.type === 'notnull' ? 'NOT ' : ''}NULL`);
-      } else if (c.type === 'in') {
+        return `${col} IS ${c.type === 'notnull' ? 'NOT ' : ''}NULL`;
+      }
+      if (c.type === 'in') {
         const keys = c.val.map(() => `@w${n++}`);
         c.val.forEach((v, i) => { params[keys[i].slice(1)] = _isJsonPath(c.col) ? String(v) : _scalar(v); });
-        parts.push(`${col} IN (${keys.join(', ')})`);
-      } else if (c.type === 'like') {
-        const key = `w${n++}`;
-        params[key] = c.val;
-        parts.push(`${col} LIKE @${key}`);
-      } else {
-        const key = `w${n++}`;
-        params[key] = _isJsonPath(c.col) ? String(c.val) : _scalar(c.val);
-        parts.push(`${col} ${CMP[c.type]} @${key}`);
+        return `${col} IN (${keys.join(', ')})`;
       }
-    }
-    return { sql: 'WHERE ' + parts.join(' AND '), params };
+      const key = `w${n++}`;
+      if (c.type === 'like') {
+        params[key] = c.val;
+        return `${col} LIKE @${key}`;
+      }
+      if (c.type === 'ilike') {
+        params[key] = String(c.val).toLowerCase();
+        return `LOWER(${col}) LIKE @${key}`;
+      }
+      params[key] = _isJsonPath(c.col) ? String(c.val) : _scalar(c.val);
+      return `${col} ${CMP[c.type]} @${key}`;
+    };
+
+    return { sql: 'WHERE ' + this.conditions.map(render).join(' AND '), params };
   }
 
   async _run() {
@@ -458,6 +476,53 @@ function _colExpr(col) {
   const p = `'$` + keys.map(k => `."${k.replace(/["']/g, '')}"`).join('') + `'`;
   return `(CASE json_type("${base}", ${p}) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ` +
          `ELSE CAST(json_extract("${base}", ${p}) AS TEXT) END)`;
+}
+
+// A PostgREST logic expression (what .or() takes) as conditions:
+// "a.eq.1,and(b.eq.2,c.is.null)" → [cond a, { type: 'group', op: 'and', ... }].
+// Supports column.op.value with eq, neq, gt, lt, gte, lte, like, ilike, and
+// is.null / not.is.null, on plain and JSON-path columns, and nested
+// and(...) / or(...). Anything else throws, so the query reports it instead
+// of filtering the wrong rows. Values are taken literally: ARK's callers
+// strip PostgREST syntax (commas, parentheses) from user input first.
+function _parseLogic(expr) {
+  const items = [];
+  for (const part of _splitTopLevel(expr)) {
+    const group = /^(and|or)\((.*)\)$/s.exec(part);
+    if (group) {
+      items.push({ type: 'group', op: group[1], items: _parseLogic(group[2]) });
+      continue;
+    }
+    const m = /^([^.]+?)\.(not\.)?(eq|neq|gt|lt|gte|lte|like|ilike|is)\.(.*)$/s.exec(part);
+    if (!m) throw new Error(`can't read the condition "${part}"`);
+    const [, col, not, op, raw] = m;
+    if (op === 'is') {
+      if (raw !== 'null') throw new Error(`only "is.null" is supported, not "is.${raw}"`);
+      items.push({ type: not ? 'notnull' : 'isnull', col });
+      continue;
+    }
+    if (not) throw new Error(`"not.${op}" is not supported`);
+    // PostgREST also accepts * as the like wildcard.
+    const val = op === 'like' || op === 'ilike' ? raw.replace(/\*/g, '%') : raw;
+    items.push({ type: op, col, val });
+  }
+  if (!items.length) throw new Error('no conditions');
+  return items;
+}
+
+// Split on commas outside parentheses.
+function _splitTopLevel(expr) {
+  const parts = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') { if (--depth < 0) throw new Error('unbalanced parentheses'); }
+    else if (ch === ',' && depth === 0) { parts.push(expr.slice(start, i).trim()); start = i + 1; }
+  }
+  if (depth !== 0) throw new Error('unbalanced parentheses');
+  parts.push(expr.slice(start).trim());
+  return parts.filter(Boolean);
 }
 
 function _scalar(v) {
