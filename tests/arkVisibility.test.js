@@ -73,3 +73,52 @@ test('artifact.like: a private artifact answers 404 below rank 100', async () =>
   const ok = await run('artifact.like', { artifact_id: ids.shown, client_id: 'c1', liked: true }, GUEST);
   assert.equal(ok.ok, true);
 });
+
+test('ark.set_member_visibility: one call opens a gallery, members and their children', async () => {
+  const ark = (await run('ark.create', { title: 'Opening', visibility: 'public' })).data.ark.id;
+  const note = async (title, ctx = ADMIN) =>
+    (await run('artifact.create', { artifact_type: 'note', title, body: title, skip_default_placement: true }, ctx)).data.artifact.id;
+  const member = await note('Member');
+  const child = await note('Child');
+  await run('ark.add_artifact', { ark_id: ark, artifact_id: member });
+  await run('artifact.relate', { source_id: member, target_id: child, relation_type: 'contains' });
+  assert.equal((await run('ark.get', { ark_id: ark }, GUEST)).data.artifacts.length, 0, 'private by default');
+
+  const r = await run('ark.set_member_visibility', { ark_id: ark, visibility: 'public' });
+  assert.deepEqual(r.data.changed.sort(), [member, child].sort());
+  const seen = (await run('ark.get', { ark_id: ark }, GUEST)).data.artifacts;
+  assert.deepEqual(seen.map(a => a.id), [member]);
+  assert.deepEqual(seen[0].children.map(c => c.id), [child]);
+
+  assert.deepEqual((await run('ark.set_member_visibility', { ark_id: ark, visibility: 'public' })).data.changed, [], 'nothing left to change');
+  await run('ark.set_member_visibility', { ark_id: ark, visibility: 'private' });
+  assert.equal((await run('ark.get', { ark_id: ark }, GUEST)).data.artifacts.length, 0, 'and back');
+
+  await assert.rejects(run('ark.set_member_visibility', { ark_id: ark, visibility: 'public' }, READER), { status: 403, code: 'NOT_OWNER' });
+  await assert.rejects(run('ark.set_member_visibility', { ark_id: ark, visibility: 'open' }), { status: 400 });
+});
+
+test("ark.set_member_visibility: below rank 100, someone else's items are skipped", async () => {
+  const ark = (await run('ark.create', { title: "Reader's", visibility: 'public' }, READER)).data.ark.id;
+  const mine = (await run('artifact.create', { artifact_type: 'note', title: 'Mine', body: 'm', skip_default_placement: true }, READER)).data.artifact.id;
+  const theirs = (await run('artifact.create', { artifact_type: 'note', title: 'Theirs', body: 't', skip_default_placement: true })).data.artifact.id;
+  for (const id of [mine, theirs]) await run('ark.add_artifact', { ark_id: ark, artifact_id: id }, READER);
+  const r = await run('ark.set_member_visibility', { ark_id: ark, visibility: 'public' }, READER);
+  assert.deepEqual(r.data.changed, [mine]);
+  assert.deepEqual(r.data.skipped, [theirs]);
+});
+
+test('ark.set_member_visibility: a protected member is skipped before anything is written', async () => {
+  const Artifact = require('../domain/Artifact');
+  const ark = (await run('ark.create', { title: 'With a workspace', visibility: 'public' })).data.ark.id;
+  const note = (await run('artifact.create', { artifact_type: 'note', title: 'Note', body: 'n', skip_default_placement: true })).data.artifact.id;
+  const ins = await Artifact.db.from('artifacts').insert([{ store_id: 1, artifact_type: 'workspace', title: 'ws', owner_id: 1, created_by: 1, context: { visibility: 'private' } }]).select('id');
+  const workspace = ins.data[0].id;
+  for (const id of [workspace, note]) await run('ark.add_artifact', { ark_id: ark, artifact_id: id });
+
+  const r = await run('ark.set_member_visibility', { ark_id: ark, visibility: 'public' });
+  assert.deepEqual(r.data.changed, [note]);
+  assert.deepEqual(r.data.skipped, [workspace]);
+  const { data } = await Artifact.db.from('artifacts').select('context').eq('id', workspace).single();
+  assert.equal(data.context.visibility, 'private', 'the workspace is untouched');
+});

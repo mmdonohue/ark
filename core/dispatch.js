@@ -70,6 +70,7 @@ const ACTION_REGISTRY = {
   'ark.remove_artifact':   { capability: 'artifact.write',   handler: ArkActions.removeArtifact },
   'ark.move_artifact':     { capability: 'artifact.write',   handler: ArkActions.moveArtifact },
   'ark.reorder_artifacts': { capability: 'artifact.write',   handler: ArkActions.reorderArtifacts },
+  'ark.set_member_visibility': { capability: 'artifact.write', handler: ArkActions.setMemberVisibility },
 
   'artifact.create':       { capability: 'artifact.write',   handler: ArtifactActions.create },
   'artifact.get':          { capability: 'artifact.read',    handler: ArtifactActions.get },
