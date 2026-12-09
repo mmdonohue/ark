@@ -251,11 +251,18 @@ Keep DMs, previews, and counts out of public views. A later owner does not inher
 
 ### Chat relationships and Whisper filtering
 
-Select a participant from any reply to set a personal relationship for that chat: **Engaged**, **Compatriots**, **Experts**, or **Not vibing**. Store the selection privately per viewer, participant, and chat. Leave participants unclassified until the viewer makes a choice. Treat these as relationship labels with no effect on roles, verified expertise, or posting authority.
+Select a participant from any reply to set a personal relationship per viewer, participant, and chat. Everyone starts unclassified. The setting applies to that participant's replies and Whispers in this chat only.
 
-Whispers inherit the viewer's relationship setting for the sender in that chat. **Not vibing** softly collapses that sender's existing Whispers and suppresses alerts for new ones while active. Offer a way to reveal collapsed messages and change or clear the relationship. Selecting **Engaged** restores the Whispers and may open the private reply composer when chosen from a Whisper. Compatriots and Experts are labels in the initial version. Public replies remain visible according to normal channel policy. Relationship changes send no receipt, are visible only to the viewer, and leave other chats unaffected. Preserve chronological position and use an immediate collapse with reduced motion.
+| Relationship | Effect |
+|---|---|
+| **Engaged** | Turn on alerts for new visible replies and Whispers from this participant in this chat. Respect the viewer's overall notification preferences. |
+| **Compatriots** | Save a personal like for the participant in this chat. |
+| **Experts** | Promote this participant's contributions in the viewer's knowledge view for this chat. Highlight relevant messages and link back to their original position. |
+| **Not vibing** | Ignore the participant. Quietly collapse their replies and Whispers and suppress new alerts from them in this chat. Offer a way to reveal messages and change or clear the setting. |
 
-Acceptance: select Not vibing from a public reply, then verify that the participant's Whispers collapse and a new one sends no alert. The public reply remains visible and the same participant behaves normally in a second chat. Change the relationship to Engaged and verify the Whispers return in their original order.
+These settings are private to the viewer. They do not notify the selected person, change posting or access permissions, add public popularity signals, or verify an expertise claim. Apply promotion only to messages the viewer already has permission to read. Preserve chronological order in the timeline and use an immediate collapse with reduced motion.
+
+Acceptance: switch one participant among the four settings. Verify that Engaged turns on alerts, Compatriots persists a personal like, Experts surfaces authorized contributions with source links, and Not vibing collapses messages and suppresses alerts. Clear the setting to restore the normal view. Verify that the participant's other chats and other viewers' timelines are unaffected.
 
 ### One timeline with scoped visibility
 
