@@ -243,6 +243,12 @@ An artifact's current owner can enable chat and select a reply mode:
 
 Enforce the published state and participant scope on direct reads, public search, feed, catalog, and notifications. Changing a reply to private removes it from public views and limits it to its author and the authorized participants. Log moderation actions under the existing governance and retention rules. Switching modes applies to new replies. Previously private or queued replies require explicit approval to become public. An artifact must be public for its public chat content to be visible.
 
+### Posting filters
+
+The owner may limit who can reply in either chat mode. Start with **Everyone eligible**, **Friends only**, and **Local only**. Friends uses a confirmed friendship relation. Local uses a location and mile radius chosen for the chat, with a consented location match from the participant. Do not disclose a participant's location to the owner or readers. An unavailable match does not qualify. If the owner enables both filters, require both.
+
+Check posting eligibility on the server before publishing or adding a reply to the moderation queue. Posting filters are independent of who can read approved public replies. A block overrides eligibility. Verify that a friend outside the radius and a nearby nonfriend cannot submit when both filters apply, and that posted content respects its existing visibility.
+
 ## Gift and sale conversations
 
 A completed gift or sale may carry an optional note from the sender. It becomes the first message attached to the artifact, with the public default shown before submission. The current owner can hide or restore it while preserving its text and attribution. Reuse the transfer reference so retries create one opening note. Replies follow the artifact's chosen chat mode. Any earlier private exchange remains scoped to its original authorized participants after a transfer.
