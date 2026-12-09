@@ -266,11 +266,11 @@ Acceptance: switch one participant among the four settings. Verify that Engaged 
 
 ### Owner-curated sort
 
-The chat owner can choose Chronological or Owner-curated as the default view for public replies. Owner-curated promotes **Experts**, then **Engaged**, then **Compatriots**, then unclassified replies. Keep chronological order within each group. Collapse replies from participants the owner marked **Not vibing** in the curated view. Viewers can reveal collapsed replies or switch to Chronological. This is a display choice and leaves moderation status and direct-link access intact.
+Save Chronological or Owner-curated as a user-level viewing preference that follows the viewer across artifact chats. When the preference is unset, use the chat owner's default. A saved viewer preference takes precedence when that view is available. If a chat offers no curated view, show Chronological there and keep the saved preference for other chats. Owner-curated promotes **Experts**, then **Engaged**, then **Compatriots**, then unclassified replies. Keep chronological order within each group. Collapse replies from participants the owner marked **Not vibing** in the curated view. Viewers can reveal collapsed replies or switch to Chronological. This is a display choice and leaves moderation status and direct-link access intact.
 
 Use the owner's categories to compute the public sort without exposing the private relationship labels. Explain that enabling the curated view makes prioritization and collapsing visible. Apply authorization before sorting. Whispers remain in the viewer's authorized chronological timeline and do not affect public ordering.
 
-Acceptance: verify the group order and stable chronological ties, reveal a collapsed reply, switch to Chronological, and confirm the same public reply is accessible by direct link in both views.
+Acceptance: save a viewing preference and open two chats to verify that it follows the viewer and takes precedence over the chat default where supported. Verify the group order and stable chronological ties, reveal a collapsed reply, switch to Chronological, and confirm the same public reply is accessible by direct link in both views.
 
 ### One timeline with scoped visibility
 
