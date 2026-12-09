@@ -251,6 +251,8 @@ Keep DMs, previews, and counts out of public views. A later owner does not inher
 
 ### One timeline with scoped visibility
 
+Use distinct, theme-aware bubble background colors for public messages and DMs. Include a text label for the audience, with the recipient named on DMs. Preview the same color and audience label in the composer before sending.
+
 Show public messages and authorized DMs together in chronological order in the artifact chat. Label DMs with their private audience. Keep authorization on the server and filter per viewer before ordering, pagination, previews, or counts so public readers see only public messages. A DM can optionally reference a public message the sender and recipient can read. Recheck access when resolving the reference and omit its preview if the public message is later hidden or deleted. A private reply does not become public through a reference.
 
 Acceptance: post a public reply, DM the owner about it, then post another public reply. Both DM participants see all three in order. A public visitor sees only the two public replies and no indication of the hidden DM.
