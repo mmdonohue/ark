@@ -9,6 +9,10 @@ ARK hosts need repeatable test users before inviting real people. Provide a reus
 - Keep generated actions and artifacts traceable to their synthetic actor and seed. Host publication in the test store should exercise ordinary approval and visibility rules. Synthetic traffic stays out of production analytics and social proof. Test notifications, payments and integrations use isolated test destinations or stubs.
 - Host applications supply their own fixture content and assertions through the public ARK API. Keep apartment styles, distance filters, rankings and other MemTown-specific behavior in MemTown.
 
+## Synthetic account IDs
+
+Give each synthetic account a stable, searchable fixture ID ending in `-syn`, such as `baja-rider-syn`. Use that convention in test listings and logs. If the canonical actor ID must stay a UUID, use the suffix on the fixture ID or handle. Reserve that namespace for the fixture provisioner. For authorization, cleanup, and exclusion from production analytics, use the trusted synthetic marker and seed scope.
+
 ## First pilot: MemTown residents
 
 Seed distinct, labeled bot residents with public test profiles and window styles. Include a nearby resident who publishes a postcard, one who shares art, and a distant resident who lists an object. Use synthetic locations.
