@@ -245,7 +245,7 @@ Enforce the published state and participant scope on direct reads, public search
 
 ### Author deletion from a reply link
 
-A signed-in author can follow a reply's direct link and delete their own reply even if it is private, pending, or the author is blocked from posting. Resolve authorship on the server against the authenticated actor. The link locates the reply and grants no access by itself. A deletion removes the reply from participant and public views, including direct links, subject to existing retention and audit rules. A repeated deletion is harmless. Test the flow after an owner makes a public reply private, and verify that a guest or different user with the same link cannot read or delete it.
+A signed-in author can follow a reply's direct link and delete their own reply even if it is private, pending, or the author is blocked from posting. Resolve authorship on the server against the authenticated actor. The link locates the reply and grants no access by itself. The thread and direct link show “Deleted by user” in place of the reply for its previously authorized audience. The original text is removed from those views and existing retention and audit rules apply. A repeated deletion is harmless. Test the flow after an owner makes a public reply private, and verify that a guest or different user with the same link cannot read or delete it.
 
 ### Posting filters
 
