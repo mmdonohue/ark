@@ -174,6 +174,23 @@ async function create(ctx, payload, packet) {
   return { data: { artifact: artifact.data, ark_id: placedIn }, _chain_hooks, _chain_response };
 }
 
+// The ids among `ids` this viewer may see (Artifact.canSee). A public
+// artifact's links, children and events can point at private ones; below
+// rank 100 those are left out, so not even a private id is disclosed.
+async function _visibleIds(ids, ctx) {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if ((ctx.rank ?? 0) >= 100 || !unique.length) return new Set(unique);
+  const { data, error } = await Artifact.db.from('artifacts')
+    .select('id, context, owner_id, created_by').in('id', unique);
+  if (error) throw new Error(error.message);
+  return new Set((data || []).filter(r => Artifact.canSee(r, ctx)).map(r => r.id));
+}
+
+// An event whose related artifact the viewer can't see keeps its place in
+// the history, without the id.
+const _redactEvents = (rows, visible) => rows.map(e =>
+  e.related_artifact_id && !visible.has(e.related_artifact_id) ? { ...e, related_artifact_id: null } : e);
+
 async function get(ctx, payload, packet) {
   const { artifact_id } = payload;
   if (!artifact_id) throw new Error('artifact_id is required');
@@ -181,13 +198,18 @@ async function get(ctx, payload, packet) {
   const artifact = await Artifact.findById(artifact_id, ctx);
   if (!artifact) throw Object.assign(new Error('Artifact not found'), { status: 404 });
 
-  const [media, relations, events] = await Promise.all([
+  const [media, allRelations, events] = await Promise.all([
     ArtifactMedia.findByArtifact(artifact_id),
     ArtifactRelation.findBySource(artifact_id),
     Artifact.db.from('artifact_events').select('*').eq('artifact_id', artifact_id).order('created_at', { ascending: false }),
   ]);
 
-  const eventRows = events?.data || [];
+  const visible = await _visibleIds([
+    ...allRelations.map(r => r.target_artifact_id),
+    ...(events?.data || []).map(e => e.related_artifact_id),
+  ], ctx);
+  const relations = allRelations.filter(r => visible.has(r.target_artifact_id));
+  const eventRows = _redactEvents(events?.data || [], visible);
 
   // Hydrate full artifact+media rows for 'contains' children — mirrors
   // ArkActions.get's member-hydration (any artifact can be a parent, not
@@ -195,7 +217,8 @@ async function get(ctx, payload, packet) {
   // a plain artifact (e.g. a "Totem Pair" with two unit artifacts under it)
   // can render a photo grid of its own children without a second round
   // trip per child. `relations` above still carries every relation_type
-  // raw, for callers that need something other than the display list.
+  // (to artifacts the viewer may see), for callers that need something
+  // other than the display list.
   const containsRels = relations.filter(r => r.relation_type === 'contains');
   let children = [];
   if (containsRels.length) {
@@ -258,8 +281,9 @@ async function listEvents(ctx, payload, packet) {
   if (error) throw new Error(error.message || 'Failed to load artifact events');
 
   const rows   = data || [];
-  const events = rows.slice(0, limit);
-  const next_before = rows.length > limit ? events[events.length - 1].created_at : null;
+  const page   = rows.slice(0, limit);
+  const events = _redactEvents(page, await _visibleIds(page.map(e => e.related_artifact_id), ctx));
+  const next_before = rows.length > limit ? page[page.length - 1].created_at : null;
 
   packet.log.push(`artifact.events.list → ${artifact_id} (${events.length} events${next_before ? ', more' : ''})`);
   return { data: { events, next_before } };
