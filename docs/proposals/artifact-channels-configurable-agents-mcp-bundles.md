@@ -249,6 +249,12 @@ The artifact chat composer offers **Whisper** when an eligible recipient is sele
 
 Keep DMs, previews, and counts out of public views. A later owner does not inherit DM access. For the Tiny Dancer pilot, send Renee a private message from the sculpture's chat, reply as Renee, and verify that a visitor and a later owner cannot retrieve either message by direct ID.
 
+### Live Whisper sender filter
+
+Keep a private, reversible preference per recipient, sender, and artifact chat. **Not clocking this** softly fades that sender's current Whispers out of the recipient's timeline and collapses later Whispers from that sender without alerts while the filter is active. Provide a way to reveal the collapsed Whispers and clear the filter. **Engaged** restores the sender's Whispers to the recipient's view and opens a private reply composer. Neither action sends a receipt or changes the sender's view. Public replies remain visible according to normal channel policy. Keep underlying message order and use an immediate collapse when reduced motion is enabled.
+
+Acceptance: mute one sender's Whispers, receive another Whisper from that sender, and verify that it stays out of the visible timeline and sends no alert. Another sender's Whispers and public replies continue to appear. Engage again and verify restored Whispers appear in their original chronological positions.
+
 ### One timeline with scoped visibility
 
 Use distinct, theme-aware bubble background colors for public messages and DMs. Label a private bubble “Whisper to [recipient]” or “Whisper from [sender]” as appropriate. Preview the same color and audience label in the composer before sending.
