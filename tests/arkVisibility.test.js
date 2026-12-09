@@ -1,0 +1,75 @@
+'use strict';
+
+// A public Ark shows a viewer below rank 100 only its public artifacts:
+// members, their children, published_to targets, graph neighbors, list
+// counts, and likes. Run through dispatch() on a throwaway sqlite vessel.
+
+const { test, before } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { bootstrap, _reset } = require('../core/bootstrap');
+const { dispatch } = require('../core/dispatch');
+
+const TMP    = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-visibility-test-'));
+const ADMIN  = { ark_actor_id: 'actor-admin', user_id: 1, store_id: 1, role: 'ADMIN', rank: 100, source: 'test' };
+const READER = { ark_actor_id: 'actor-reader', user_id: 2, store_id: 1, role: 'USER', rank: 10, source: 'test' };
+const GUEST  = { ark_actor_id: 'actor-guest', store_id: 1, role: 'GUEST', rank: 0, source: 'test' };
+const run = (action, payload = {}, ctx = ADMIN) => dispatch({ action, payload }, ctx);
+
+const ids = {};
+before(async () => {
+  _reset();
+  await bootstrap({ db: { driver: 'sqlite', path: path.join(TMP, 'visibility.sqlite') } });
+  const note = async (title, visibility) =>
+    (await run('artifact.create', { artifact_type: 'note', title, body: title, visibility, skip_default_placement: true })).data.artifact.id;
+
+  ids.ark       = (await run('ark.create', { title: 'Gallery', visibility: 'public' })).data.ark.id;
+  ids.privArk   = (await run('ark.create', { title: 'Private copy', visibility: 'private' })).data.ark.id;
+  ids.pubArk    = (await run('ark.create', { title: 'Public copy', visibility: 'public' })).data.ark.id;
+  ids.shown     = await note('Shown', 'public');
+  ids.hidden    = await note('Hidden', 'private');
+  ids.childPub  = await note('Child public', 'public');
+  ids.childPriv = await note('Child private', 'private');
+
+  for (const id of [ids.shown, ids.hidden]) await run('ark.add_artifact', { ark_id: ids.ark, artifact_id: id });
+  await run('artifact.relate', { source_id: ids.shown, target_id: ids.childPub, relation_type: 'contains', order_index: 0 });
+  await run('artifact.relate', { source_id: ids.shown, target_id: ids.childPriv, relation_type: 'contains', order_index: 1 });
+  for (const target of [ids.privArk, ids.pubArk]) await run('artifact.relate', { source_id: ids.ark, target_id: target, relation_type: 'published_to' });
+});
+
+test('ark.get: below rank 100, private members, children and published copies are left out', async () => {
+  for (const ctx of [READER, GUEST]) {
+    const { data } = await run('ark.get', { ark_id: ids.ark }, ctx);
+    assert.deepEqual(data.artifacts.map(a => a.id), [ids.shown], ctx.role);
+    assert.deepEqual(data.artifacts[0].children.map(c => c.id), [ids.childPub], ctx.role);
+    assert.deepEqual(data.published.map(p => p.id), [ids.pubArk], ctx.role);
+  }
+  const { data } = await run('ark.get', { ark_id: ids.ark }, ADMIN);
+  assert.deepEqual(data.artifacts.map(a => a.id).sort(), [ids.shown, ids.hidden].sort(), 'rank 100 sees every member');
+  assert.equal(data.artifacts.find(a => a.id === ids.shown).children.length, 2);
+  assert.equal(data.published.length, 2);
+});
+
+test('ark.list counts only the members the viewer can see', async () => {
+  const count = async ctx => (await run('ark.list', {}, ctx)).data.arks.find(a => a.id === ids.ark).artifact_count;
+  assert.equal(await count(READER), 1);
+  assert.equal(await count(ADMIN), 2);
+});
+
+test('ark.graph: a hidden neighbor and its edges are left out', async () => {
+  const { data } = await run('ark.graph', { ark_id: ids.ark }, READER);
+  const nodeIds = new Set(data.nodes.map(n => n.id));
+  for (const id of [ids.hidden, ids.childPriv, ids.privArk]) assert.ok(!nodeIds.has(id), 'hidden node');
+  for (const e of data.edges) assert.ok(nodeIds.has(e.source) && nodeIds.has(e.target), 'edge between shown nodes');
+  const all = await run('ark.graph', { ark_id: ids.ark }, ADMIN);
+  assert.ok(all.data.nodes.some(n => n.id === ids.hidden));
+});
+
+test('artifact.like: a private artifact answers 404 below rank 100', async () => {
+  await assert.rejects(run('artifact.like', { artifact_id: ids.hidden, client_id: 'c1', liked: true }, GUEST), { status: 404 });
+  const ok = await run('artifact.like', { artifact_id: ids.shown, client_id: 'c1', liked: true }, GUEST);
+  assert.equal(ok.ok, true);
+});
