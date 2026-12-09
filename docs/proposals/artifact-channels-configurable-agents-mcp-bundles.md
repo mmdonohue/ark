@@ -233,3 +233,11 @@ Each implementation slice should be separately reviewed and validated; downstrea
 - [Seravanna #111 — ChatGPT Postcards MCP proposal](https://github.com/mmdonohue/seravanna-site/pull/111)
 - [Seravanna #107 — chat auth security](https://github.com/mmdonohue/seravanna-site/pull/107)
 - [Seravanna #20, #21 — response review](https://github.com/mmdonohue/seravanna-site/pull/20)
+
+## Private gift and sale conversations
+
+A completed gift or sale may carry an optional note from the sender. When present, the note is the first message in a private thread attached to that individual artifact. The sender and verified recipient can read the note. The recipient can opt in to reply in the same thread. Reuse the transfer reference so retries create only one first message.
+
+Artifact publication and thread permissions are independent. The public artifact, catalog, search, notifications to nonparticipants, and public API projections must omit the note, replies, and thread previews. Enforce participant scope on direct message and thread reads as well. A later transfer does not add the next owner to earlier conversations. A collection-level owners chat has its own membership and access rules.
+
+Acceptance: transfer Tiny Dancer with a note, publish the sculpture, and reply as the verified recipient. Both participants can read the exchange. A public visitor and a later owner cannot retrieve it, including by direct thread ID.
