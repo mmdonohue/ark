@@ -243,6 +243,12 @@ An artifact's current owner can enable chat and select a reply mode:
 
 Enforce the published state and participant scope on direct reads, public search, feed, catalog, and notifications. Changing a reply to private removes it from public views and limits it to its author and the authorized participants. Log moderation actions under the existing governance and retention rules. Switching modes applies to new replies. Previously private or queued replies require explicit approval to become public. An artifact must be public for its public chat content to be visible.
 
+### Send as DM
+
+The artifact chat composer offers **Send as DM** when an eligible recipient is selected. Show the recipient and private audience before sending. Store the message in a private participant-scoped conversation linked to the artifact. Only the sender and selected recipient can retrieve it. Enforce the recipient's message preferences and applicable blocks on the server. Public and Moderated modes govern public replies. A DM never enters the public conversation or its moderation queue.
+
+Keep DMs, previews, and counts out of public views. A later owner does not inherit DM access. For the Tiny Dancer pilot, send Renee a private message from the sculpture's chat, reply as Renee, and verify that a visitor and a later owner cannot retrieve either message by direct ID.
+
 ### Author deletion from a reply link
 
 A signed-in author can follow a reply's direct link and delete their own reply even if it is private, pending, or the author is blocked from posting. Resolve authorship on the server against the authenticated actor. The link locates the reply and grants no access by itself. The thread and direct link show “Deleted by user” in place of the reply for its previously authorized audience. The original text is removed from those views and existing retention and audit rules apply. A repeated deletion is harmless. Test the flow after an owner makes a public reply private, and verify that a guest or different user with the same link cannot read or delete it.
