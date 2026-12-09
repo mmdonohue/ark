@@ -243,6 +243,10 @@ An artifact's current owner can enable chat and select a reply mode:
 
 Enforce the published state and participant scope on direct reads, public search, feed, catalog, and notifications. Changing a reply to private removes it from public views and limits it to its author and the authorized participants. Log moderation actions under the existing governance and retention rules. Switching modes applies to new replies. Previously private or queued replies require explicit approval to become public. An artifact must be public for its public chat content to be visible.
 
+### Author deletion from a reply link
+
+A signed-in author can follow a reply's direct link and delete their own reply even if it is private, pending, or the author is blocked from posting. Resolve authorship on the server against the authenticated actor. The link locates the reply and grants no access by itself. A deletion removes the reply from participant and public views, including direct links, subject to existing retention and audit rules. A repeated deletion is harmless. Test the flow after an owner makes a public reply private, and verify that a guest or different user with the same link cannot read or delete it.
+
 ### Posting filters
 
 The owner may limit who can reply in either chat mode. Start with **Everyone eligible**, **Friends only**, and **Local only**. Friends uses a confirmed friendship relation. Local uses a location and mile radius chosen for the chat, with a consented location match from the participant. Do not disclose a participant's location to the owner or readers. An unavailable match does not qualify. If the owner enables both filters, require both.
