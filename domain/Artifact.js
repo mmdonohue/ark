@@ -194,11 +194,15 @@ class Artifact extends Packet {
     return new Artifact(data, { context: ctx });
   }
 
-  // findById's rule for a row already in hand (an Ark's member, a child, a
-  // graph neighbor): rank>=100 sees everything, anyone else only public.
-  // Being inside a public Ark doesn't make a private artifact public.
+  // Who may see a row already in hand (an Ark's member, a child, a graph
+  // neighbor): rank>=100 sees everything; anyone else sees public rows and
+  // their own (owner_id, else created_by, matching ctx.user_id), so the
+  // row must carry those columns. Being inside a public Ark doesn't make a
+  // private artifact public.
   static canSee(row, ctx = {}) {
-    return (ctx.rank ?? 0) >= 100 || row?.context?.visibility === 'public';
+    if ((ctx.rank ?? 0) >= 100 || row?.context?.visibility === 'public') return true;
+    const ownerId = row?.owner_id ?? row?.created_by;
+    return ownerId != null && ctx.user_id != null && ownerId === ctx.user_id;
   }
 
   // Returns plain data objects (not instances) for list responses.
