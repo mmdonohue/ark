@@ -220,7 +220,7 @@ function _defaultCapabilities(domain, verb, rank = null, action = `${domain}.${v
     caps.push('artifact.read');
     if (['create', 'update', 'archive', 'add_media', 'remove_media',
          'relate', 'unrelate', 'add_artifact', 'remove_artifact',
-         'move_artifact', 'reorder_artifacts'].includes(verb)) {
+         'move_artifact', 'reorder_artifacts', 'set_member_visibility'].includes(verb)) {
       caps.push('artifact.write');
     }
     if (verb === 'create')     caps.push('artifact.create');

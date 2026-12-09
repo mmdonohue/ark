@@ -901,4 +901,59 @@ async function reorderArtifacts(ctx, payload, packet) {
   return { data: { ok: true } };
 }
 
-module.exports = { create, list, get, graph, update, archive, addArtifact, removeArtifact, moveArtifact, reorderArtifacts };
+// ── ark.set_member_visibility — one switch for a whole gallery ──
+// A public Ark shows non-owners only its public artifacts (see get), so
+// opening a gallery to visitors means making its items public too. Sets
+// every active member (the Ark's entry relation) and each member's own
+// `contains` children to `visibility`. Items the caller may not modify
+// (assertOwnerOrAdmin's rule) are left as they are and reported in
+// `skipped`. The Ark's own visibility is ark.update's job.
+async function setMemberVisibility(ctx, payload, packet) {
+  const { ark_id, visibility } = payload;
+  if (!ark_id) throw new Error('ark_id is required');
+  if (visibility !== 'public' && visibility !== 'private') {
+    throw Object.assign(new Error("visibility must be 'public' or 'private'"), { status: 400, code: 'INVALID_VISIBILITY' });
+  }
+  await assertOwnerOrAdmin(ctx, ark_id, { label: 'Ark' });
+  const ark = await Artifact.findById(ark_id, ctx);
+  if (!ark || ark.get('artifact_type') !== 'ark') throw Object.assign(new Error('Ark not found'), { status: 404 });
+
+  const templateId = ark.get('template_id') || ark.get('context')?.template_id;
+  const contract = templateId ? await TemplateResolver.resolve(templateId) : null;
+  const entryRelation = contract?.entry_relation || 'contains';
+
+  const { data: memberRels } = await Artifact.db
+    .from('artifact_relations').select('target_artifact_id')
+    .eq('source_artifact_id', ark_id).eq('relation_type', entryRelation);
+  const memberIds = [...new Set((memberRels || []).map(r => r.target_artifact_id))];
+  let childIds = [];
+  if (memberIds.length) {
+    const { data: childRels } = await Artifact.db
+      .from('artifact_relations').select('target_artifact_id')
+      .in('source_artifact_id', memberIds).eq('relation_type', 'contains');
+    childIds = (childRels || []).map(r => r.target_artifact_id);
+  }
+  const ids = [...new Set([...memberIds, ...childIds])].filter(id => id !== ark_id);
+  if (!ids.length) return { data: { visibility, changed: [], skipped: [] } };
+
+  const { data: rows } = await Artifact.db
+    .from('artifacts').select('id, context, owner_id, created_by, inactive, store_id')
+    .in('id', ids);
+  const changed = [];
+  const skipped = [];
+  for (const row of rows || []) {
+    if (row.inactive === true || (ctx.store_id && row.store_id !== ctx.store_id)) continue;
+    if ((row.context?.visibility || 'private') === visibility) continue;
+    const ownerId = row.owner_id ?? row.created_by;
+    if ((ctx.rank ?? 0) < 100 && (ownerId == null || ownerId !== ctx.user_id)) { skipped.push(row.id); continue; }
+    const item = new Artifact({ id: row.id }, { context: ctx });
+    item.assign({ context: { ...(row.context || {}), visibility } });
+    await item.save();
+    changed.push(row.id);
+  }
+
+  packet.log.push(`ark.set_member_visibility → ${ark_id}: ${changed.length} set ${visibility}, ${skipped.length} skipped`);
+  return { data: { visibility, changed, skipped } };
+}
+
+module.exports = { create, list, get, graph, update, archive, addArtifact, removeArtifact, moveArtifact, reorderArtifacts, setMemberVisibility };

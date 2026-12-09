@@ -67,7 +67,7 @@ test('automated steps: an explicit list of actions that only read or add — des
   for (const action of ['artifact.create', 'artifact.relate', 'artifact.list', 'ark.add_artifact', 'ark.get']) assert.equal(auto(action), null, `${action} is allowed`);
   for (const action of [
     'artifact.archive', 'artifact.update', 'artifact.unrelate', 'artifact.remove_media', 'artifact.delete',
-    'ark.archive', 'ark.update', 'ark.remove_artifact', 'ark.move_artifact', 'ark.reorder_artifacts', 'ark.create',
+    'ark.archive', 'ark.update', 'ark.remove_artifact', 'ark.move_artifact', 'ark.reorder_artifacts', 'ark.set_member_visibility', 'ark.create',
     'pipeline.run', 'pipeline.register', 'cache.promote_bucket', 'cinema.render_reel', 'chat.import', 'media.archive_copy',
   ]) assert.match(String(auto(action)), /may only read or add/, `${action} is refused`);
   for (const a of AUTOMATED_ACTIONS) assert.ok(ACTION_REGISTRY[a], `${a} is a real action`);
