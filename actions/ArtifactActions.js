@@ -681,21 +681,14 @@ async function toggleLike(ctx, payload, packet) {
   const { artifact_id, client_id, liked } = payload;
   if (!artifact_id || !client_id) throw new Error('artifact_id and client_id are required');
 
-  // Deliberately NOT Artifact.findById's strict per-artifact visibility gate
-  // — a gallery member can individually be context.visibility:'private'
-  // while still being a displayed tile in a PUBLIC Ark (ark.get's own
-  // member list is Ark-level-gated only, no per-member visibility recheck;
-  // see its header comment). A visitor who can already see this tile as a
-  // gallery card must be able to like it — re-applying findById's stricter
-  // check here would silently 404 exactly the tiles this feature exists
-  // for. Still a real existence/store/inactive check, so a nonexistent or
-  // cross-store id can't be probed.
+  // Only what the viewer can see can be liked: ark.get shows a private
+  // member only to rank>=100, so a private id answers 404 like a missing one.
   const { data: row } = await Artifact.db
     .from('artifacts')
-    .select('id, inactive, store_id')
+    .select('id, inactive, store_id, context')
     .eq('id', artifact_id)
     .maybeSingle();
-  if (!row || row.inactive === true || (ctx.store_id && row.store_id !== ctx.store_id)) {
+  if (!row || row.inactive === true || (ctx.store_id && row.store_id !== ctx.store_id) || !Artifact.canSee(row, ctx)) {
     throw Object.assign(new Error('Artifact not found'), { status: 404 });
   }
 

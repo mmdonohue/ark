@@ -259,18 +259,17 @@ class SqliteQueryBuilder {
 
   select(cols = '*') {
     if (this.action === 'update') this.returning = true;
-    // Support exactly one embed pattern: "table!fkcol(*)" — a foreign-key
-    // embed, e.g. artifacts!target_artifact_id(*). Used by ark.get / workflow.get
-    // to pull the related artifact row alongside a relation row. Anything more
-    // exotic (nested embeds, column lists inside the embed) is rejected loudly.
+    // Support exactly one foreign-key embed: "table!fkcol(*)" or
+    // "table!fkcol(a, b)", e.g. artifacts!target_artifact_id(*). Used by
+    // ark.get / workflow.get to pull the related artifact row alongside a
+    // relation row. Anything more exotic (nested embeds) is rejected loudly.
     const embedMatch = cols.match(/(\w+)!(\w+)\(([^)]*)\)/);
     if (embedMatch) {
       const [, embedTable, fkCol, embedCols] = embedMatch;
-      if (embedCols.trim() !== '*') {
-        this._unsupported = `embedded relation select with column list ("${cols}") is not supported in local sqlite mode — only "table!fkcol(*)" is`;
-      } else {
-        this.embed = { table: embedTable, fkCol };
-      }
+      const list = embedCols.split(',').map(c => c.trim()).filter(Boolean);
+      if (list.length === 1 && list[0] === '*') this.embed = { table: embedTable, fkCol, cols: null };
+      else if (list.length && list.every(c => /^\w+$/.test(c))) this.embed = { table: embedTable, fkCol, cols: list };
+      else this._unsupported = `embedded relation select "${cols}" is not supported in local sqlite mode — only "table!fkcol(*)" or a plain column list is`;
     }
     this.selectCols = cols.replace(/\s*,?\s*\w+!\w+\([^)]*\)\s*,?/, '').trim();
     if (!this.selectCols) this.selectCols = '*';
@@ -395,8 +394,8 @@ class SqliteQueryBuilder {
     let rows = this.db.prepare(sql).all(params).map(r => this.adapter._decodeRow(this.table, r));
 
     if (this.embed) {
-      const { table: embedTable, fkCol } = this.embed;
-      const stmt = this.db.prepare(`SELECT * FROM ${embedTable} WHERE "id" = ?`);
+      const { table: embedTable, fkCol, cols: embedCols } = this.embed;
+      const stmt = this.db.prepare(`SELECT ${embedCols ? embedCols.map(c => `"${c}"`).join(', ') : '*'} FROM ${embedTable} WHERE "id" = ?`);
       rows = rows.map(row => ({
         ...row,
         [embedTable]: row[fkCol] != null

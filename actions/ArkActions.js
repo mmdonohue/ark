@@ -119,6 +119,18 @@ async function list(ctx, payload, packet) {
       memberIdsByArk.get(r.source_artifact_id).push(r.target_artifact_id);
     }
 
+    // A viewer below rank 100 counts, and gets fallback covers from, only
+    // the public members ark.get will show them.
+    if ((ctx.rank ?? 0) < 100 && memberIdsByArk.size) {
+      const { data: publicRows } = await Artifact.db
+        .from('artifacts')
+        .select('id')
+        .in('id', [...new Set([...memberIdsByArk.values()].flat())])
+        .eq('context->>visibility', 'public');
+      const publicIds = new Set((publicRows || []).map(r => r.id));
+      for (const [arkId, ids] of memberIdsByArk) memberIdsByArk.set(arkId, ids.filter(id => publicIds.has(id)));
+    }
+
     // "N artifacts" on the card should count what a viewer will actually
     // see, not raw `contains` membership — an archival_master member (a
     // TIFF reference with no bytes at all by design; its viewable JPG
@@ -325,7 +337,7 @@ async function get(ctx, payload, packet) {
 
   let artifacts = (rels || [])
     .map(r => ({ ...r.artifacts, order_index: r.order_index }))
-    .filter(Artifact._isVisibleArtifact);
+    .filter(a => Artifact._isVisibleArtifact(a) && Artifact.canSee(a, ctx));
 
   if (artifacts.length) {
     const ids = artifacts.map(a => a.id);
@@ -393,8 +405,8 @@ async function get(ctx, payload, packet) {
       }
 
       const childRowMap = {};
-      (childRows || []).forEach(c => {
-        childRowMap[c.id] = { ...c, media: childMediaMap[c.id] || [], like_count: childLikeCounts[c.id] || 0 };
+      (childRows || []).filter(c => Artifact.canSee(c, ctx)).forEach(c => {
+        childRowMap[c.id] ={ ...c, media: childMediaMap[c.id] || [], like_count: childLikeCounts[c.id] || 0 };
       });
 
       const childrenByParent = {};
@@ -482,14 +494,15 @@ async function get(ctx, payload, packet) {
   // second ark.get per entry.
   const { data: publishedRels } = await Artifact.db
     .from('artifact_relations')
-    .select('target_artifact_id, metadata, artifacts!target_artifact_id(id, title, metadata)')
+    .select('target_artifact_id, metadata, artifacts!target_artifact_id(id, title, metadata, context)')
     .eq('source_artifact_id', ark_id)
     .eq('relation_type', 'published_to')
     .order('created_at', { ascending: false });
 
   let published = [];
   if (publishedRels?.length) {
-    const pubTargets = publishedRels.map(r => r.artifacts).filter(Boolean);
+    const visibleRels = publishedRels.filter(r => r.artifacts && Artifact.canSee(r.artifacts, ctx));
+    const pubTargets = visibleRels.map(r => r.artifacts);
     const coverPointerIds = pubTargets.map(a => a.metadata?.cover_artifact_id).filter(Boolean);
     const neededIds = [...new Set([...pubTargets.map(a => a.id), ...coverPointerIds])];
 
@@ -503,8 +516,7 @@ async function get(ctx, payload, packet) {
       pubMediaMap[m.artifact_id].push(m);
     });
 
-    published = publishedRels
-      .filter(r => r.artifacts)
+    published = visibleRels
       .map(r => {
         const target = r.artifacts;
         const coverPointerId = target.metadata?.cover_artifact_id;
@@ -532,10 +544,7 @@ async function get(ctx, payload, packet) {
 // relation touching the Ark itself, plus every relation among its direct
 // neighbors (so e.g. a `supersedes` chain between two member artifacts
 // shows up, not just their shared membership in the Ark). Same visibility
-// gate as ark.get — findById() already enforces GUEST-only-sees-public;
-// once the Ark itself passes that gate, showing its neighborhood is
-// consistent with what ark.get already does for `contains` members (see
-// the same scope-boundary note there — no per-relation visibility check).
+// rule as ark.get: below rank 100 the Ark and each neighbor must be public.
 async function graph(ctx, payload, packet) {
   const { ark_id } = payload;
   if (!ark_id) throw new Error('ark_id is required');
@@ -565,10 +574,13 @@ async function graph(ctx, payload, packet) {
   }
 
   const allIds = [ark_id, ...memberIds];
-  const { data: nodeRows } = await Artifact.db
+  const { data: allNodeRows } = await Artifact.db
     .from('artifacts')
     .select('id, artifact_type, title, slug, status, context, summary, metadata, created_at, published_at, created_by')
     .in('id', allIds);
+  // A neighbor the viewer can't see is left out, with every edge touching it.
+  const nodeRows = (allNodeRows || []).filter(n => Artifact.canSee(n, ctx));
+  const shownIds = new Set(nodeRows.map(n => n.id));
 
   const { data: mediaRows } = await Artifact.db
     .from('artifact_media')
@@ -622,6 +634,7 @@ async function graph(ctx, payload, packet) {
 
   const edgeById = new Map();
   for (const r of [...(outRels || []), ...(inRels || []), ...memberRels]) {
+    if (!shownIds.has(r.source_artifact_id) || !shownIds.has(r.target_artifact_id)) continue;
     edgeById.set(r.id, { id: r.id, source: r.source_artifact_id, target: r.target_artifact_id, relation_type: r.relation_type });
   }
 
