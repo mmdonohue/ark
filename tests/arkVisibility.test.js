@@ -162,3 +162,30 @@ test('below rank 100, a user opens, lists, finds and manages their own private A
   assert.ok(!(await run('ark.list', {}, other)).data.arks.some(a => a.id === ark));
   assert.ok(!(await run('artifact.search', { q: 'Renamed' }, other)).data.artifacts.some(a => a.id === ark));
 });
+
+test("artifact.get: a public artifact's links, children and events don't disclose private ones", async () => {
+  const privArk = (await run('ark.create', { title: 'Private home', visibility: 'private' })).data.ark.id;
+  const pub = (await run('artifact.create', { artifact_type: 'note', title: 'Public', body: 'p', visibility: 'public', ark_id: privArk })).data.artifact.id;
+  const shownChild = (await run('artifact.create', { artifact_type: 'note', title: 'Shown child', body: 's', visibility: 'public', skip_default_placement: true })).data.artifact.id;
+  const hiddenChild = (await run('artifact.create', { artifact_type: 'note', title: 'Hidden child', body: 'h', skip_default_placement: true })).data.artifact.id;
+  await run('artifact.relate', { source_id: pub, target_id: shownChild, relation_type: 'contains' });
+  await run('artifact.relate', { source_id: pub, target_id: hiddenChild, relation_type: 'contains' });
+  await run('artifact.relate', { source_id: pub, target_id: hiddenChild, relation_type: 'derived_from' });
+
+  for (const ctx of [GUEST, READER]) {
+    const { data } = await run('artifact.get', { artifact_id: pub }, ctx);
+    const text = JSON.stringify(data);
+    assert.ok(!text.includes(hiddenChild), `${ctx.role}: the hidden child's id appears nowhere`);
+    assert.ok(!text.includes(privArk), `${ctx.role}: nor the private Ark it was placed in`);
+    assert.deepEqual(data.children.map(c => c.id), [shownChild]);
+    assert.deepEqual(data.relations.map(r => r.target_artifact_id), [shownChild]);
+    const placed = data.events.find(e => e.event_type === 'artifact.created');
+    assert.ok(placed, 'the event stays in the history');
+    const listed = (await run('artifact.events.list', { artifact_id: pub }, ctx)).data.events;
+    assert.ok(!JSON.stringify(listed).includes(privArk), `${ctx.role}: events.list too`);
+  }
+  const { data } = await run('artifact.get', { artifact_id: pub }, ADMIN);
+  assert.equal(data.relations.length, 3);
+  assert.equal(data.children.length, 2);
+  assert.ok(JSON.stringify(data.events).includes(privArk), 'rank 100 sees the placement');
+});
