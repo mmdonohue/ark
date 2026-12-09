@@ -234,10 +234,17 @@ Each implementation slice should be separately reviewed and validated; downstrea
 - [Seravanna #107 — chat auth security](https://github.com/mmdonohue/seravanna-site/pull/107)
 - [Seravanna #20, #21 — response review](https://github.com/mmdonohue/seravanna-site/pull/20)
 
+## Artifact chat visibility and moderation
+
+An artifact's current owner can enable chat and select a reply mode:
+
+- **Moderated.** New replies go into a queue visible to the author and authorized moderators. A moderator can approve a reply for public display, keep it private to its authorized audience, or remove it.
+- **Public.** New eligible replies appear immediately on the public artifact. The owner or authorized moderator can later make a reply private, remove it from the conversation, or block an account from posting to that channel. Blocking leaves earlier replies subject to their own moderation state.
+
+Enforce the published state and participant scope on direct reads, public search, feed, catalog, and notifications. Changing a reply to private removes it from public views and limits it to its author and the authorized participants. Log moderation actions under the existing governance and retention rules. Switching modes applies to new replies. Previously private or queued replies require explicit approval to become public. An artifact must be public for its public chat content to be visible.
+
 ## Gift and sale conversations
 
-A completed gift or sale may carry an optional note from the sender. It becomes the first message attached to the artifact. Show the sender the public default before they submit it. The opening note is publicly visible when the artifact is public, and the current owner can hide it or make it public again. Preserve the original text and attribution. A later transfer changes who controls visibility. Reuse the transfer reference so retries create only one opening note.
+A completed gift or sale may carry an optional note from the sender. It becomes the first message attached to the artifact, with the public default shown before submission. The current owner can hide or restore it while preserving its text and attribution. Reuse the transfer reference so retries create one opening note. Replies follow the artifact's chosen chat mode. Any earlier private exchange remains scoped to its original authorized participants after a transfer.
 
-Replies belong to a private conversation between the sender and verified recipient. Changing the opening note's visibility does not change reply access. Public artifact views, catalog, search and public API responses only show the opening note while both it and the artifact are public. Enforce participant access on direct reads of the private conversation. Later owners do not inherit private replies.
-
-Acceptance: gift Tiny Dancer with an opening note. Publish the sculpture and reply as the recipient. A public visitor sees the opening note but cannot read the reply. The current owner can hide and restore the note. After another transfer, the new owner can manage the note's visibility but cannot read earlier private replies.
+Acceptance: gift Tiny Dancer with an opening note and publish it. In moderated mode, a visitor sees the note and cannot retrieve a queued reply by direct ID. Approve the reply and verify it appears. In public mode, verify a new reply appears immediately, then make it private and confirm it disappears from the public page and direct public reads. Remove another reply and verify a blocked account cannot post again. Verify that changing mode or transferring ownership does not expose private replies.
