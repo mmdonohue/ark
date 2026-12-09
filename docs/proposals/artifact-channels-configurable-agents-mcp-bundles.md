@@ -249,6 +249,12 @@ The artifact chat composer offers **Send as DM** when an eligible recipient is s
 
 Keep DMs, previews, and counts out of public views. A later owner does not inherit DM access. For the Tiny Dancer pilot, send Renee a private message from the sculpture's chat, reply as Renee, and verify that a visitor and a later owner cannot retrieve either message by direct ID.
 
+### One timeline with scoped visibility
+
+Show public messages and authorized DMs together in chronological order in the artifact chat. Label DMs with their private audience. Keep authorization on the server and filter per viewer before ordering, pagination, previews, or counts so public readers see only public messages. A DM can optionally reference a public message the sender and recipient can read. Recheck access when resolving the reference and omit its preview if the public message is later hidden or deleted. A private reply does not become public through a reference.
+
+Acceptance: post a public reply, DM the owner about it, then post another public reply. Both DM participants see all three in order. A public visitor sees only the two public replies and no indication of the hidden DM.
+
 ### Author deletion from a reply link
 
 A signed-in author can follow a reply's direct link and delete their own reply even if it is private, pending, or the author is blocked from posting. Resolve authorship on the server against the authenticated actor. The link locates the reply and grants no access by itself. The thread and direct link show “Deleted by user” in place of the reply for its previously authorized audience. The original text is removed from those views and existing retention and audit rules apply. A repeated deletion is harmless. Test the flow after an owner makes a public reply private, and verify that a guest or different user with the same link cannot read or delete it.
