@@ -182,16 +182,25 @@ class Artifact extends Packet {
   // authenticated account — including a plain rank-10 USER customer, not
   // just staff — bypassed it entirely and saw every private ark (confirmed
   // live: a real customer test account could see and open all of them).
-  // A private id under an insufficient-rank ctx comes back null, same as a
-  // nonexistent one — doesn't leak existence.
+  // Below rank 100 an owner still gets their own private rows (canSee). A
+  // private id the viewer can't see comes back null, same as a nonexistent
+  // one — doesn't leak existence.
   static async findById(id, ctx = {}) {
     if (!id) return null;
     let q = Artifact.db.from('artifacts').select('*').eq('id', id);
     if (ctx.store_id) q = q.eq('store_id', ctx.store_id);
-    if ((ctx.rank ?? 0) < 100) q = q.eq('context->>visibility', 'public');
     const { data, error } = await q.single();
-    if (error || !data) return null;
+    if (error || !data || !Artifact.canSee(data, ctx)) return null;
     return new Artifact(data, { context: ctx });
+  }
+
+  // canSee's owner rule as PostgREST or() terms: owner_id is the owner,
+  // else created_by. Only for an integer user id, so nothing from ctx can
+  // change the filter's shape.
+  static _ownTerms(ctx = {}) {
+    const uid = ctx.user_id;
+    if (!(Number.isInteger(uid) || (typeof uid === 'string' && /^\d+$/.test(uid)))) return [];
+    return [`owner_id.eq.${uid}`, `and(owner_id.is.null,created_by.eq.${uid})`];
   }
 
   // Who may see a row already in hand (an Ark's member, a child, a graph
@@ -202,7 +211,7 @@ class Artifact extends Packet {
   static canSee(row, ctx = {}) {
     if ((ctx.rank ?? 0) >= 100 || row?.context?.visibility === 'public') return true;
     const ownerId = row?.owner_id ?? row?.created_by;
-    return ownerId != null && ctx.user_id != null && ownerId === ctx.user_id;
+    return ownerId != null && ctx.user_id != null && String(ownerId) === String(ctx.user_id);
   }
 
   // Returns plain data objects (not instances) for list responses.
@@ -239,9 +248,12 @@ class Artifact extends Packet {
     if (status)         q = q.eq('status', status);
     if (tag_keys?.length) q = q.overlaps('tag_keys', tag_keys);
     if ((ctx.rank ?? 0) < 100) {
-      q = includeDisplayedPrivate
-        ? q.or("context->>visibility.eq.public,and(context->>visibility.eq.private,context->>display.eq.true)")
-        : q.eq('context->>visibility', 'public');
+      const terms = [
+        'context->>visibility.eq.public',
+        ...(includeDisplayedPrivate ? ['and(context->>visibility.eq.private,context->>display.eq.true)'] : []),
+        ...Artifact._ownTerms(ctx),
+      ];
+      q = terms.length === 1 ? q.eq('context->>visibility', 'public') : q.or(terms.join(','));
     }
     for (const [col, op, val] of filters) q = q.filter(col, op, val);
     // Each word must appear in title, summary or body (AND across words).

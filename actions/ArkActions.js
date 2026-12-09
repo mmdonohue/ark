@@ -91,14 +91,15 @@ async function list(ctx, payload, packet) {
   if (filterTemplateId) filters.push(['template_id', 'eq', filterTemplateId]);
   if (filterDomainId)   filters.push(['domain_id',   'eq', filterDomainId]);
 
-  const arks = await Artifact.query({ artifact_type: 'ark', status, tag_keys, inactive: false, filters, includeDisplayedPrivate: true }, ctx);
+  // owner_id/created_by only so canSee can tell the viewer's own Arks from locked cards.
+  const arks = await Artifact.query({ artifact_type: 'ark', status, tag_keys, inactive: false, filters, includeDisplayedPrivate: true, select: `${Artifact.LIST_COLUMNS}, owner_id, created_by` }, ctx);
 
   // Flags a private-but-displayed ark for the frontend so it renders as a
   // locked splash (title/cover only, not clickable through to content) —
   // members/count below are still resolved normally for it since that's
   // cheap and harmless, but the frontend should ignore them for a
   // restricted card.
-  for (const ark of arks) ark.restricted = ark.context?.visibility === 'private';
+  for (const ark of arks) ark.restricted = !Artifact.canSee(ark, ctx);
 
   if (arks.length) {
     const arkIds = arks.map(a => a.id);
