@@ -107,3 +107,18 @@ test("ark.set_member_visibility: below rank 100, someone else's items are skippe
   assert.deepEqual(r.data.changed, [mine]);
   assert.deepEqual(r.data.skipped, [theirs]);
 });
+
+test('ark.set_member_visibility: a protected member is skipped before anything is written', async () => {
+  const Artifact = require('../domain/Artifact');
+  const ark = (await run('ark.create', { title: 'With a workspace', visibility: 'public' })).data.ark.id;
+  const note = (await run('artifact.create', { artifact_type: 'note', title: 'Note', body: 'n', skip_default_placement: true })).data.artifact.id;
+  const ins = await Artifact.db.from('artifacts').insert([{ store_id: 1, artifact_type: 'workspace', title: 'ws', owner_id: 1, created_by: 1, context: { visibility: 'private' } }]).select('id');
+  const workspace = ins.data[0].id;
+  for (const id of [workspace, note]) await run('ark.add_artifact', { ark_id: ark, artifact_id: id });
+
+  const r = await run('ark.set_member_visibility', { ark_id: ark, visibility: 'public' });
+  assert.deepEqual(r.data.changed, [note]);
+  assert.deepEqual(r.data.skipped, [workspace]);
+  const { data } = await Artifact.db.from('artifacts').select('context').eq('id', workspace).single();
+  assert.equal(data.context.visibility, 'private', 'the workspace is untouched');
+});

@@ -901,13 +901,17 @@ async function reorderArtifacts(ctx, payload, packet) {
   return { data: { ok: true } };
 }
 
+// Records that only change through their own actions (see Artifact.save).
+const PROTECTED_TYPES = new Set(['workspace', 'vessel_mode']);
+
 // ── ark.set_member_visibility — one switch for a whole gallery ──
 // A public Ark shows non-owners only its public artifacts (see get), so
 // opening a gallery to visitors means making its items public too. Sets
 // every active member (the Ark's entry relation) and each member's own
 // `contains` children to `visibility`. Items the caller may not modify
-// (assertOwnerOrAdmin's rule) are left as they are and reported in
-// `skipped`. The Ark's own visibility is ark.update's job.
+// (assertOwnerOrAdmin's rule), and workspace and vessel_mode records, are
+// left as they are and reported in `skipped`. The Ark's own visibility is
+// ark.update's job.
 async function setMemberVisibility(ctx, payload, packet) {
   const { ark_id, visibility } = payload;
   if (!ark_id) throw new Error('ark_id is required');
@@ -936,20 +940,39 @@ async function setMemberVisibility(ctx, payload, packet) {
   const ids = [...new Set([...memberIds, ...childIds])].filter(id => id !== ark_id);
   if (!ids.length) return { data: { visibility, changed: [], skipped: [] } };
 
+  // Decide every item before writing any, so a refusal can't stop the call
+  // halfway. Workspace and vessel_mode records only change through their
+  // own actions (Artifact.save refuses them here), so they're skipped.
   const { data: rows } = await Artifact.db
-    .from('artifacts').select('id, context, owner_id, created_by, inactive, store_id')
+    .from('artifacts').select('id, artifact_type, context, owner_id, created_by, inactive, store_id')
     .in('id', ids);
-  const changed = [];
+  const toChange = [];
   const skipped = [];
   for (const row of rows || []) {
     if (row.inactive === true || (ctx.store_id && row.store_id !== ctx.store_id)) continue;
     if ((row.context?.visibility || 'private') === visibility) continue;
     const ownerId = row.owner_id ?? row.created_by;
-    if ((ctx.rank ?? 0) < 100 && (ownerId == null || ownerId !== ctx.user_id)) { skipped.push(row.id); continue; }
-    const item = new Artifact({ id: row.id }, { context: ctx });
-    item.assign({ context: { ...(row.context || {}), visibility } });
-    await item.save();
-    changed.push(row.id);
+    const notOwner = (ctx.rank ?? 0) < 100 && (ownerId == null || ownerId !== ctx.user_id);
+    if (notOwner || PROTECTED_TYPES.has(row.artifact_type)) skipped.push(row.id);
+    else toChange.push(row.id);
+  }
+
+  // Each item's context is read again just before its write, so the window
+  // for losing a concurrent context edit is one round trip, not the whole
+  // call (the same read-merge-write ark.update uses). A failed write throws;
+  // running the call again is safe, since items already set are passed over.
+  const changed = [];
+  for (const id of toChange) {
+    const { data: current } = await Artifact.db.from('artifacts').select('context').eq('id', id).single();
+    const item = new Artifact({ id }, { context: ctx });
+    item.assign({ context: { ...(current?.context || {}), visibility } });
+    try {
+      await item.save();
+    } catch (err) {
+      if (err.code === 'WORKSPACE_PROTECTED' || err.code === 'VESSEL_MODE_PROTECTED') { skipped.push(id); continue; }
+      throw err;
+    }
+    changed.push(id);
   }
 
   packet.log.push(`ark.set_member_visibility → ${ark_id}: ${changed.length} set ${visibility}, ${skipped.length} skipped`);
