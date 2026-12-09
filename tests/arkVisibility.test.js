@@ -139,3 +139,26 @@ test("below rank 100, an Ark's owner still sees their own private items in it", 
   const other = { ...READER, ark_actor_id: 'actor-other', user_id: 3 };
   assert.deepEqual((await run('ark.get', { ark_id: ark }, other)).data.artifacts, [], 'nor does another user');
 });
+
+test('below rank 100, a user opens, lists, finds and manages their own private Ark', async () => {
+  const other = { ...READER, ark_actor_id: 'actor-other', user_id: 3 };
+  const ark = (await run('ark.create', { title: 'Reader private ark', visibility: 'private' }, READER)).data.ark.id;
+  const item = (await run('artifact.create', { artifact_type: 'note', title: 'Zebrafinch notes', body: 'z', skip_default_placement: true }, READER)).data.artifact.id;
+  await run('ark.add_artifact', { ark_id: ark, artifact_id: item }, READER);
+
+  const got = (await run('ark.get', { ark_id: ark }, READER)).data;
+  assert.equal(got.ark.id, ark);
+  assert.notEqual(got.restricted, true);
+  assert.deepEqual(got.artifacts.map(a => a.id), [item]);
+  const listed = (await run('ark.list', {}, READER)).data.arks.find(a => a.id === ark);
+  assert.ok(listed && listed.restricted === false && listed.artifact_count === 1, 'listed as theirs, not a locked card');
+  assert.equal((await run('artifact.get', { artifact_id: item }, READER)).data.artifact.id, item);
+  assert.ok((await run('artifact.search', { q: 'Zebrafinch' }, READER)).data.artifacts.some(a => a.id === item));
+  assert.equal((await run('ark.update', { ark_id: ark, title: 'Renamed' }, READER)).ok, true);
+  assert.equal((await run('ark.set_member_visibility', { ark_id: ark, visibility: 'public' }, READER)).data.changed[0], item);
+
+  await assert.rejects(run('ark.get', { ark_id: ark }, other), { status: 404 }, 'another user gets nothing');
+  await assert.rejects(run('ark.get', { ark_id: ark }, GUEST), { status: 404 });
+  assert.ok(!(await run('ark.list', {}, other)).data.arks.some(a => a.id === ark));
+  assert.ok(!(await run('artifact.search', { q: 'Renamed' }, other)).data.artifacts.some(a => a.id === ark));
+});
