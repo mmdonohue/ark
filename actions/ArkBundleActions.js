@@ -39,7 +39,21 @@ const IMPORT_RELATIONS = new Set([
   'contains', 'derived_from', 'supersedes', 'moved_from', 'published_to', 'related_to',
   'representations_of_same_capture', 'produced', 'evidence', 'composes', 'follows',
 ]);
-const IMPORT_CONTEXT_KEYS = ['is_arc'];
+// Metadata keys ARK (or a host on it) reads as authority or acts on: who
+// someone is, what they may do, what something costs, and records ARK keeps
+// itself. A bundle's values for them are kept under provenance.source, where
+// nothing reads them; every other key is the item's own content.
+const AUTHORITY_METADATA = [
+  'provenance', 'template_provenance', 'source_hash', 'rank', 'seravanna_user_id', 'capabilities',
+  'in_catalog', 'price', 'availability', 'fulfillment',
+];
+// Media metadata is read for file paths (sync.push uploads what
+// archived_path names), so only the display role is kept.
+const MEDIA_ROLES = new Set(['archival_master']);
+// Limits on what an import stores as history. Hashes don't bound size.
+const LIMITS = { events: 20_000, event_bytes: 256 * 1024, history_bytes: 20 * 1024 * 1024, ledger: 50_000 };
+const ACTOR_LABEL = /^actor-\d{1,6}$/;
+const sizeOf = v => Buffer.byteLength(JSON.stringify(v ?? null));
 const RASTER_DATA_URL = /^data:image\/(png|jpeg|gif|webp|avif|heic|heif);base64,[A-Za-z0-9+/]+=*$/;
 const MIME = /^[a-z]+\/[a-z0-9.+-]+$/i;
 
@@ -51,7 +65,7 @@ const httpsOrNull = v => {
 // One media row as an import stores it, plus what was dropped from it.
 function importedMedia(m, dropped) {
   const row = {};
-  for (const f of MEDIA_FIELDS) if (m[f] !== undefined) row[f] = m[f];
+  for (const f of MEDIA_FIELDS) if (m[f] !== undefined && f !== 'metadata' && f !== 'content_hash') row[f] = m[f];
   for (const f of ['url', 'thumbnail_url']) {
     if (row[f] != null && !httpsOrNull(row[f])) { row[f] = null; dropped.media_urls++; }
   }
@@ -62,7 +76,15 @@ function importedMedia(m, dropped) {
       try { row.data_url = require('../domain/svgMedia').sanitizeSvgDataUrl(m.data_url).data_url; } catch { dropped.data_urls++; }
     } else dropped.data_urls++;
   }
-  row.metadata = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+  // The bytes' hash only when the bytes are here; duplicate resolution looks
+  // media up by it, so a claimed hash is evidence, not a value.
+  row.content_hash = row.data_url ? crypto.createHash('sha256').update(Buffer.from(row.data_url.split(',')[1] || '', 'base64')).digest('hex') : null;
+  const source = { ...(m.metadata && typeof m.metadata === 'object' && !Array.isArray(m.metadata) ? m.metadata : {}) };
+  if (m.content_hash != null) source.content_hash = m.content_hash;
+  row.metadata = {
+    ...(MEDIA_ROLES.has(source.representation_role) ? { representation_role: source.representation_role } : {}),
+    ...(Object.keys(source).length ? { source } : {}),
+  };
   return row;
 }
 // Other people's activity, not the Ark's history.
@@ -313,17 +335,18 @@ function validate(bundle) {
     if (!ids.has(r.source) || !ids.has(r.target)) throw fail('A relation points outside the bundle');
     if (DROPPED_RELATIONS.has(r.relation_type)) throw fail(`Relation "${r.relation_type}" can't be imported`);
   }
-  for (const e of bundle.history) if (!ids.has(e.artifact_id)) throw fail('An event belongs to no artifact in the bundle');
+  for (const e of bundle.history) if (!e || !ids.has(e.artifact_id)) throw fail('An event belongs to no artifact in the bundle');
+  checkHistory(bundle, ids);
   for (const m of bundle.media) if (!ids.has(m.artifact_id)) throw fail('Media belongs to no artifact in the bundle');
   return root;
 }
 
 // Private, and only the keys that describe content. State, schedules,
 // display, and the singleton roles (Ephemera, Archive) stay behind.
-function importedContext(context, dropped) {
+function importedContext(context, artifactType, dropped) {
   const out = { visibility: 'private' };
-  for (const [k, v] of Object.entries(context || {})) {
-    if (IMPORT_CONTEXT_KEYS.includes(k)) out[k] = v;
+  for (const [k, v] of Object.entries(context && typeof context === 'object' ? context : {})) {
+    if (k === 'is_arc' && artifactType === 'ark' && typeof v === 'boolean') out.is_arc = v;
     else if (k !== 'visibility') dropped.context_keys++;
   }
   return out;
@@ -333,13 +356,45 @@ function importedContext(context, dropped) {
 // item's key, the contract an Ark was made under). A bundle's versions are
 // kept as evidence under provenance.source, where nothing keys on them.
 function importedMetadata(metadata, source) {
-  const { provenance, template_provenance, ...rest } = metadata && typeof metadata === 'object' ? metadata : {};
-  const carried = {
-    ...(provenance !== undefined ? { provenance } : {}),
-    ...(template_provenance !== undefined ? { template_provenance } : {}),
-  };
+  const rest = { ...(metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {}) };
+  const carried = {};
+  for (const k of AUTHORITY_METADATA) {
+    if (k in rest) { carried[k] = rest[k]; delete rest[k]; }
+  }
   return { ...rest, provenance: { import: source, ...(Object.keys(carried).length ? { source: carried } : {}) } };
 }
+
+// History and ledger rows as an import stores them: these fields, these
+// shapes, within LIMITS. Anything else refuses the bundle.
+function checkHistory(bundle, ids) {
+  if (bundle.history.length > LIMITS.events) throw fail(`More than ${LIMITS.events} history events`);
+  if (bundle.ledger.length > LIMITS.ledger) throw fail(`More than ${LIMITS.ledger} ledger entries`);
+  let total = 0;
+  for (const e of bundle.history) {
+    const ok = e && typeof e.event_type === 'string' && e.event_type.length <= 100
+      && (e.event_name == null || (typeof e.event_name === 'string' && e.event_name.length <= 200))
+      && e.payload && typeof e.payload === 'object' && !Array.isArray(e.payload)
+      && (e.related_artifact_id == null || ids.has(e.related_artifact_id))
+      && (e.actor == null || ACTOR_LABEL.test(e.actor))
+      && (e.created_at == null || !Number.isNaN(Date.parse(e.created_at)));
+    if (!ok) throw fail('A history event has an unexpected shape');
+    const n = sizeOf(e.payload);
+    if (n > LIMITS.event_bytes) throw fail(`A history event's payload is over ${LIMITS.event_bytes} bytes`);
+    total += n;
+  }
+  if (total > LIMITS.history_bytes) throw fail(`History is over ${LIMITS.history_bytes} bytes`);
+  for (const l of bundle.ledger) {
+    const ok = l && typeof l.id === 'string' && l.id.length <= 64 && typeof l.action === 'string' && /^[a-z_]+(\.[a-z_]+){1,3}$/.test(l.action)
+      && (l.status == null || (typeof l.status === 'string' && l.status.length <= 32))
+      && [l.opened_at, l.closed_at].every(t => t == null || !Number.isNaN(Date.parse(t)));
+    if (!ok) throw fail('A ledger entry has an unexpected shape');
+  }
+}
+const storedEvent = e => ({
+  event_type: e.event_type, event_name: e.event_name ?? null, payload: e.payload,
+  related_artifact_id: e.related_artifact_id ?? null, actor: e.actor ?? null, created_at: e.created_at ?? null,
+});
+const storedLedger = l => ({ id: l.id, action: l.action, status: l.status ?? null, opened_at: l.opened_at ?? null, closed_at: l.closed_at ?? null });
 
 async function _deleteImported(newIds) {
   if (!newIds.length) return;
@@ -393,7 +448,7 @@ async function importArk(ctx, payload, packet) {
       const art = new Artifact({
         artifact_type: a.artifact_type, title: a.title, slug, summary: a.summary, body: a.body,
         status: a.status || 'draft', tag_keys: a.tag_keys || [], domain_id: a.domain_id, template_id,
-        published_at: a.published_at, metadata, context: importedContext(a.context, dropped),
+        published_at: a.published_at, metadata, context: importedContext(a.context, a.artifact_type, dropped),
       }, { context: ctx });
       await art.save();
       idMap.set(a.id, art.id);
@@ -403,7 +458,10 @@ async function importArk(ctx, payload, packet) {
       if (!IMPORT_RELATIONS.has(r.relation_type)) { dropped.relations++; continue; }
       await new ArtifactRelation({
         source_artifact_id: idMap.get(r.source), target_artifact_id: idMap.get(r.target),
-        relation_type: r.relation_type, order_index: r.order_index, metadata: r.metadata || {},
+        relation_type: r.relation_type, order_index: Number.isInteger(r.order_index) ? r.order_index : null,
+        // Relation metadata is read for grants (a steward's capabilities); keep
+        // only where a published copy went, as text.
+        metadata: typeof r.metadata?.destination === 'string' ? { destination: r.metadata.destination.slice(0, 200) } : {},
       }, { context: ctx }).save();
     }
 
@@ -420,8 +478,8 @@ async function importArk(ctx, payload, packet) {
         event_name: 'Artifact imported',
         payload: {
           bundle_hash: hash, source_ark_id: root.id, source_artifact_id: a.id, source_content_hash: a.content_hash,
-          history: historyOf.get(a.id) || [],
-          ...(a === root ? { ledger: bundle.ledger, omitted: bundle.omitted || {}, dropped } : {}),
+          history: (historyOf.get(a.id) || []).map(storedEvent),
+          ...(a === root ? { ledger: bundle.ledger.map(storedLedger), omitted: bundle.omitted || {}, dropped } : {}),
         },
       });
     }

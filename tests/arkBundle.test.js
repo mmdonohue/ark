@@ -198,16 +198,20 @@ test('ark.import: a hand-made bundle with valid hashes keeps only safe media, co
   b.history.forEach(e => { e.artifact_id = remap(e.artifact_id); });
   b.media.forEach(m => { m.artifact_id = remap(m.artifact_id); });
 
-  const item = b.artifacts.find(a => a.id !== b.source.ark_id);
+  const item = b.artifacts.find(a => a.title === 'First'); // a direct member, so ark.get lists it
   item.context = { visibility: 'public', state: 'proposed', schedule: { every: '1m' }, display: true, is_arc: true };
-  item.metadata = { note: 'kept', provenance: { library: { key: 'item:forged', root: '/' } }, template_provenance: { forged: true } };
+  item.metadata = {
+    note: 'kept', provenance: { library: { key: 'item:forged', root: '/' } }, template_provenance: { forged: true },
+    price: { amount: 1, currency: 'usd' }, in_catalog: true, source_hash: 'abc', rank: 100, capabilities: ['contribute'],
+  };
   item.content_hash = B.contentHash(item);
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><script>alert(1)</script><rect width="4" height="4"/></svg>').toString('base64');
   b.media.push(
     { artifact_id: item.id, media_type: 'image', url: 'javascript:alert(1)', thumbnail_url: 'http://plain.example/x.jpg', mime_type: 'text/html"><script>', sort_order: 1, metadata: {} },
     { artifact_id: item.id, media_type: 'image', data_url: 'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==', sort_order: 2, metadata: {} },
     { artifact_id: item.id, media_type: 'image', data_url: `data:image/svg+xml;base64,${svg}`, sort_order: 3, metadata: {} },
-    { artifact_id: item.id, media_type: 'image', url: 'https://cdn.example/ok.jpg', sort_order: 4, metadata: {} },
+    { artifact_id: item.id, media_type: 'image', url: 'https://cdn.example/ok.jpg', sort_order: 4, content_hash: 'f'.repeat(64),
+      metadata: { archived_path: '/etc/passwd', local_source_path: '/etc/hosts', representation_role: 'archival_master', _would_upload: true } },
   );
   b.relations.push({ source: item.id, target: b.source.ark_id, relation_type: 'grants_admin', order_index: null, metadata: {} });
   rehash(b);
@@ -215,25 +219,82 @@ test('ark.import: a hand-made bundle with valid hashes keeps only safe media, co
   const r = (await run('ark.import', { bundle: b })).data;
   assert.ok(r.notes.some(n => /media urls/.test(n)) && r.notes.some(n => /data urls/.test(n)) && r.notes.some(n => /relations/.test(n)) && r.notes.some(n => /context keys/.test(n)));
   const got = (await run('ark.get', { ark_id: r.ark_id })).data.artifacts.find(a => a.metadata?.note === 'kept');
-  assert.deepEqual(got.context, { visibility: 'private', is_arc: true }, 'no state, schedule or display');
+  assert.deepEqual(got.context, { visibility: 'private' }, 'no state, schedule or display, and is_arc only on an Ark');
   assert.equal(got.metadata.provenance.library, undefined, 'a forged library key keys nothing');
   assert.equal(got.metadata.template_provenance, undefined);
   assert.equal(got.metadata.provenance.source.provenance.library.key, 'item:forged', 'kept as evidence');
+  for (const k of ['price', 'in_catalog', 'source_hash', 'rank', 'capabilities']) {
+    assert.equal(got.metadata[k], undefined, `${k} isn't read from a bundle`);
+    assert.ok(k in got.metadata.provenance.source, `${k} kept as evidence`);
+  }
 
   const media = (await run('artifact.get', { artifact_id: got.id })).data.media;
   const text = JSON.stringify(media);
   assert.ok(!/javascript:|http:\/\/plain|text\/html|<script/i.test(text), 'no unsafe url, mime or markup survives');
-  assert.ok(media.some(m => m.url === 'https://cdn.example/ok.jpg'));
+  const ok = media.find(m => m.url === 'https://cdn.example/ok.jpg');
+  assert.deepEqual(Object.keys(ok.metadata).sort(), ['representation_role', 'source'], 'no file path at the top level, where sync reads it');
+  assert.equal(ok.metadata.source.archived_path, '/etc/passwd');
+  assert.equal(ok.content_hash, null, 'a claimed hash with no bytes is evidence, not a value');
+  assert.equal(ok.metadata.source.content_hash, 'f'.repeat(64));
   const kept = media.find(m => (m.data_url || '').startsWith('data:image/svg+xml'));
   assert.ok(kept && !Buffer.from(kept.data_url.split(',')[1], 'base64').toString().includes('script'), 'SVG kept, sanitized');
   const rels = (await run('artifact.get', { artifact_id: got.id })).data.relations;
   assert.ok(!rels.some(x => x.relation_type === 'grants_admin'));
 });
 
-test('ark.import: operational records (a task, a workflow) are refused, not imported', async () => {
+test('ark.import: every identity and operational type is refused, including in a bundle made before they were', async () => {
+  const types = ['workspace', 'vessel_mode', 'role', 'store', 'user', 'template',
+    'task', 'workflow', 'workflow_run', 'event', 'review', 'library_proposal', 'pipeline', 'repository'];
+  for (const [i, type] of types.entries()) {
+    const b = copy(bundle);
+    const planted = { ...b.artifacts.find(a => a.id !== b.source.ark_id), id: `22222222-2222-4222-8222-${String(i).padStart(12, '0')}`, artifact_type: type, context: { state: 'proposed' } };
+    planted.content_hash = B.contentHash(planted);
+    b.artifacts.push(planted);
+    await assert.rejects(run('ark.import', { bundle: rehash(b) }), err => err.status === 422 && err.message.includes(`"${type}"`), type);
+  }
+});
+
+test('ark.import: data URL hashes are recomputed from the bytes; is_arc is kept only as a boolean on an Ark', async () => {
+  const sha = require('crypto').createHash('sha256').update(Buffer.from(PIXEL.split(',')[1], 'base64')).digest('hex');
   const b = copy(bundle);
-  const task = { ...b.artifacts.find(a => a.id !== b.source.ark_id), id: '22222222-2222-4222-8222-222222222222', artifact_type: 'task', context: { state: 'proposed' } };
-  task.content_hash = B.contentHash(task);
-  b.artifacts.push(task);
-  await assert.rejects(run('ark.import', { bundle: rehash(b) }), { status: 422, code: 'BUNDLE_INVALID' });
+  b.media.forEach(m => { m.content_hash = 'forged'; });
+  const root = b.artifacts.find(a => a.id === b.source.ark_id);
+  root.context = { ...root.context, is_arc: 'yes' };
+  b.artifacts.find(a => a.title === 'Second').context = { visibility: 'private', is_arc: true };
+  b.artifacts.forEach(a => { a.content_hash = B.contentHash(a); });
+  b.relations.forEach(r => { r.order_index = r.order_index ?? null; });
+  const r = (await run('ark.import', { bundle: rehash(b) })).data;
+  const got = (await run('ark.get', { ark_id: r.ark_id })).data;
+  assert.equal(got.ark.context.is_arc, undefined, 'a non-boolean is dropped');
+  assert.equal(got.artifacts.find(a => a.title === 'Second').context.is_arc, undefined, 'not on a note');
+  const media = (await run('artifact.get', { artifact_id: got.artifacts.find(a => a.title === 'First').id })).data.media;
+  assert.equal(media.find(m => m.data_url === PIXEL).content_hash, sha);
+
+  const b2 = copy(bundle);
+  const root2 = b2.artifacts.find(a => a.id === b2.source.ark_id);
+  root2.title = 'Gallery arc';
+  root2.context = { ...root2.context, is_arc: true };
+  root2.content_hash = B.contentHash(root2);
+  const r2 = (await run('ark.import', { bundle: rehash(b2) })).data;
+  assert.equal((await run('ark.get', { ark_id: r2.ark_id })).data.ark.context.is_arc, true);
+});
+
+test('ark.import: history must have the expected shape and size; extra fields are not stored', async () => {
+  const withEvent = mutate => { const b = copy(bundle); mutate(b.history[0]); return rehash(b); };
+  await assert.rejects(run('ark.import', { bundle: withEvent(e => { e.actor = 'user-7@example.com'; }) }), { status: 422 });
+  await assert.rejects(run('ark.import', { bundle: withEvent(e => { e.payload = 'not an object'; }) }), { status: 422 });
+  await assert.rejects(run('ark.import', { bundle: withEvent(e => { e.payload = { blob: 'x'.repeat(300 * 1024) }; }) }), { status: 422 });
+  await assert.rejects(run('ark.import', { bundle: (() => { const b = copy(bundle); b.ledger[0].action = '<img src=x>'; return rehash(b); })() }), { status: 422 });
+
+  const b = withEvent(e => { e.secret = 'not part of an event'; e.payload = { ...e.payload, title: 'kept' }; });
+  const root = b.artifacts.find(a => a.id === b.source.ark_id);
+  root.title = 'Gallery extra';
+  root.content_hash = B.contentHash(root);
+  const r = (await run('ark.import', { bundle: rehash(b) })).data;
+  const ids = (await run('ark.get', { ark_id: r.ark_id })).data.artifacts.map(a => a.id).concat(r.ark_id);
+  const events = [];
+  for (const id of ids) events.push(...(await run('artifact.events.list', { artifact_id: id })).data.events);
+  const carried = events.flatMap(e => e.payload.history || []);
+  assert.ok(carried.length > 0);
+  assert.ok(carried.every(e => !('secret' in e)), 'only the event fields are stored');
 });

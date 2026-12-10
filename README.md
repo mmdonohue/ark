@@ -192,12 +192,21 @@ writing, and writes nothing if any check fails. The hashes only show a bundle
 wasn't damaged; anyone can recompute them, so they say nothing about where it
 came from. So an import also keeps only what's safe: `https` media URLs,
 raster `data:image/*` URLs, SVG only after the same sanitizer uploads use, the
-`is_arc` context key, and a fixed list of relation types. Anything else is
-dropped and counted in the import's notes. A bundle's own `provenance` and
-`template_provenance` are kept as evidence under `provenance.source`, where
-nothing keys on them. Operational records (tasks, workflows, runs, events,
-reviews, library proposals, pipelines, repositories) are never exported, and a
-bundle holding one is refused. The copy gets new ids, is
+`is_arc` context key (a boolean, on an Ark), and a fixed list of relation
+types. Anything else is dropped and counted in the import's notes. Metadata
+keys ARK reads as authority (`provenance`, `template_provenance`,
+`source_hash`, `rank`, `seravanna_user_id`, `capabilities`, `in_catalog`,
+`price`, `availability`, `fulfillment`) are kept as evidence under
+`provenance.source`, where nothing reads them; the rest of an artifact's
+metadata is its own content. A media row keeps only its display role
+(`representation_role: archival_master`); the rest of its metadata, file paths
+included, goes under `metadata.source`. Its `content_hash` is recomputed from
+the bytes when they're inline, and left empty otherwise. History events and
+ledger entries must have the expected fields and shapes (at most 20,000
+events, 256 KB per payload, 20 MB in all), and only those fields are stored.
+Operational records (tasks, workflows, runs, events, reviews, library
+proposals, pipelines, repositories) are never exported, and a bundle holding
+one is refused, including one exported before this rule. The copy gets new ids, is
 private and owned by the importer, grants no capabilities, and records where
 each artifact came from in `metadata.provenance.import`. The history travels
 as one `artifact.imported` event per artifact and is never replayed. Importing

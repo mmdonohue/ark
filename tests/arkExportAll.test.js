@@ -122,3 +122,17 @@ test("public_only: an item edited while private and made public later doesn't sh
   assert.ok(!owner.artifacts.some(a => a.artifact_type === 'task'), 'operational records are never exported');
   assert.ok(owner.omitted.artifacts >= 1);
 });
+
+test('export --all: a public bundle that carries payloads or a private artifact is never written', async () => {
+  const real = (await run('ark.export', { ark_id: ids.gallery, public_only: true })).data.bundle;
+  const out = path.join(TMP, 'out-guard');
+  for (const [name, bad] of [
+    ['payloads', { ...real, history: [{ ...real.history[0], payload: { values: { body: 'a draft' } } }] }],
+    ['private artifact', { ...real, artifacts: [...real.artifacts, { ...real.artifacts[0], id: 'x', context: { visibility: 'private' } }] }],
+  ]) {
+    const fake = async (packet, ctx) => (packet.action === 'ark.export' ? { data: { bundle: bad } } : dispatch(packet, ctx));
+    const index = await exportAll({ dispatch: fake, ctx: ADMIN, out });
+    assert.equal(index.errors[0]?.code, 'PUBLIC_EXPORT_LEAK', name);
+    assert.deepEqual(fs.readdirSync(out), ['index.json'], `${name}: no bundle written`);
+  }
+});
