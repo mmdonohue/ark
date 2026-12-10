@@ -104,3 +104,19 @@ test('the check finds a case mismatch and a missing file the same way on any fil
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Seravanna embeds ARK as backend/ark without ARK's package.json (the port
+// leaves it out). Code that runs there can't require it; utils/arkHome's
+// ownPackage() reads it when it exists. Tests and scripts only run here.
+test("runtime code doesn't require ARK's own package.json", () => {
+  const own = path.join(ROOT, 'package.json');
+  const offenders = [];
+  for (const file of sources(ROOT)) {
+    const rel = path.relative(ROOT, file);
+    if (/^(tests|scripts)\//.test(rel)) continue;
+    for (const m of fs.readFileSync(file, 'utf8').matchAll(/require\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g)) {
+      if (path.resolve(path.dirname(file), m[1]) === own) offenders.push(`${rel}: require('${m[1]}')`);
+    }
+  }
+  assert.deepEqual(offenders, [], 'read it through ownPackage() instead');
+});

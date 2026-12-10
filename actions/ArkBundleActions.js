@@ -15,7 +15,8 @@ const { toSlug }       = require('../domain/slug');
 const { assertOwnerOrAdmin } = require('./_authz');
 const { _recordEvent } = require('./ArtifactActions');
 const { resolveSlug }  = require('./ArkActions');
-const { version: ARK_VERSION } = require('../package.json');
+// An embedded copy (Seravanna's backend/ark) has no package.json of its own.
+const ARK_VERSION = require('../utils/arkHome').ownPackage()?.version || 'embedded';
 
 const FORMAT = 'ark-bundle/1';
 
