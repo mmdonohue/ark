@@ -197,6 +197,7 @@ test('ark.import: a hand-made bundle with valid hashes keeps only safe media, co
   b.relations.forEach(r => { r.source = remap(r.source); r.target = remap(r.target); });
   b.history.forEach(e => { e.artifact_id = remap(e.artifact_id); });
   b.media.forEach(m => { m.artifact_id = remap(m.artifact_id); });
+  b.entry_relations = Object.fromEntries(Object.entries(b.entry_relations).map(([k, v]) => [remap(k), v]));
 
   const item = b.artifacts.find(a => a.title === 'First'); // a direct member, so ark.get lists it
   item.context = { visibility: 'public', state: 'proposed', schedule: { every: '1m' }, display: true, is_arc: true };
@@ -299,29 +300,58 @@ test('ark.import: history must have the expected shape and size; extra fields ar
   assert.ok(carried.every(e => !('secret' in e)), 'only the event fields are stored');
 });
 
-test("ark.import: a custom entry relation keeps the Ark's members; counts are what was made", async () => {
-  assert.equal(bundle.entry_relation, 'contains');
+test("ark.import: each Ark's members survive whatever its entry relation is called, nested Arks too", async () => {
+  assert.deepEqual(bundle.entry_relations, { [bundle.source.ark_id]: 'contains' });
   const b = copy(bundle);
-  b.entry_relation = 'holds';
-  b.relations.forEach(r => { if (r.source === b.source.ark_id && r.relation_type === 'contains') r.relation_type = 'holds'; });
-  b.relations.push({ source: b.artifacts.find(a => a.title === 'First').id, target: b.artifacts.find(a => a.title === 'Second').id, relation_type: 'custom_link', order_index: null, metadata: {} });
-  const root = b.artifacts.find(a => a.id === b.source.ark_id);
+  const rootId = b.source.ark_id;
+  const first = b.artifacts.find(a => a.title === 'First');
+  const second = b.artifacts.find(a => a.title === 'Second');
+  // The root links members with "holds"; a nested Ark links its own with "keeps".
+  b.relations.forEach(r => { if (r.source === rootId && r.relation_type === 'contains') r.relation_type = 'holds'; });
+  const shelf = { ...b.artifacts.find(a => a.id === rootId), id: '33333333-3333-4333-8333-333333333333', title: 'Shelf', slug: 'shelf', template_id: null };
+  shelf.content_hash = B.contentHash(shelf);
+  b.artifacts.push(shelf);
+  b.relations.push({ source: rootId, target: shelf.id, relation_type: 'holds', order_index: 9, metadata: {} });
+  b.relations.push({ source: shelf.id, target: second.id, relation_type: 'keeps', order_index: 0, metadata: {} });
+  b.relations.push({ source: first.id, target: second.id, relation_type: 'custom_link', order_index: null, metadata: {} });
+  b.entry_relations = { [rootId]: 'holds', [shelf.id]: 'keeps' };
+  const root = b.artifacts.find(a => a.id === rootId);
   root.title = 'Gallery held';
   root.content_hash = B.contentHash(root);
   const r = (await run('ark.import', { bundle: rehash(b) })).data;
+
   const got = (await run('ark.get', { ark_id: r.ark_id })).data;
-  assert.deepEqual(got.artifacts.map(a => a.title), ['First', 'Second'], 'members joined through this Ark\'s own entry relation');
+  assert.deepEqual(got.artifacts.map(a => a.title), ['First', 'Second', 'Shelf'], "the root's members, through its own entry relation");
+  const shelfId = got.artifacts.find(a => a.title === 'Shelf').id;
+  assert.deepEqual((await run('ark.get', { ark_id: shelfId })).data.artifacts.map(a => a.title), ['Second'], "the nested Ark's members too");
   assert.equal(r.imported.relations, b.relations.length - 1, 'the dropped custom_link is not counted as imported');
   assert.ok(r.notes.some(n => /1 relations/.test(n)));
 
   const old = copy(bundle);
-  delete old.entry_relation;
+  delete old.entry_relations;
   old.artifacts.find(a => a.id === old.source.ark_id).title = 'Gallery old';
   old.artifacts.forEach(a => { a.content_hash = B.contentHash(a); });
   const o = (await run('ark.import', { bundle: rehash(old) })).data;
-  assert.equal((await run('ark.get', { ark_id: o.ark_id })).data.artifacts.length, 2, 'a bundle from before entry_relation reads as contains');
+  assert.equal((await run('ark.get', { ark_id: o.ark_id })).data.artifacts.length, 2, 'a bundle without entry_relations reads as contains');
 
-  await assert.rejects(run('ark.import', { bundle: rehash({ ...copy(bundle), entry_relation: 'steward' }) }), { status: 422 });
+  await assert.rejects(run('ark.import', { bundle: rehash({ ...copy(bundle), entry_relations: { [rootId]: 'steward' } }) }), { status: 422 });
+  await assert.rejects(run('ark.import', { bundle: rehash({ ...copy(bundle), entry_relations: { [first.id]: 'holds' } }) }), { status: 422 }, 'only an Ark has one');
+});
+
+test('ark.import: media is capped in count and inline size; ledger actions may hold digits', async () => {
+  const big = copy(bundle);
+  big.media.push({ artifact_id: big.artifacts.find(a => a.title === 'First').id, media_type: 'image', data_url: `data:image/png;base64,${'A'.repeat(1_500_000)}`, sort_order: 5, metadata: {} });
+  big.ledger.push({ ...big.ledger[0], id: 'v2-entry', action: 'ark.export_v2' });
+  big.artifacts.find(a => a.id === big.source.ark_id).title = 'Gallery big';
+  big.artifacts.forEach(a => { a.content_hash = B.contentHash(a); });
+  const r = (await run('ark.import', { bundle: rehash(big) })).data;
+  assert.ok(r.notes.some(n => /1 data urls/.test(n)), 'an inline image over the export cap is dropped');
+
+  const saved = B.LIMITS.media;
+  B.LIMITS.media = 1;
+  try {
+    await assert.rejects(run('ark.import', { bundle: rehash({ ...copy(bundle), media: [...bundle.media, ...bundle.media] }) }), { status: 422 });
+  } finally { B.LIMITS.media = saved; }
 });
 
 test('ark.import: omitted keeps only its counters, and media fields are typed', async () => {

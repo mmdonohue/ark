@@ -51,7 +51,7 @@ const AUTHORITY_METADATA = [
 // archived_path names), so only the display role is kept.
 const MEDIA_ROLES = new Set(['archival_master']);
 // Limits on what an import stores as history. Hashes don't bound size.
-const LIMITS = { events: 20_000, event_bytes: 256 * 1024, history_bytes: 20 * 1024 * 1024, ledger: 50_000 };
+const LIMITS = { events: 20_000, event_bytes: 256 * 1024, history_bytes: 20 * 1024 * 1024, ledger: 50_000, media: 50_000, data_url_chars: 1_400_000 };
 const ACTOR_LABEL = /^actor-\d{1,6}$/;
 const sizeOf = v => Buffer.byteLength(JSON.stringify(v ?? null));
 const RASTER_DATA_URL = /^data:image\/(png|jpeg|gif|webp|avif|heic|heif);base64,[A-Za-z0-9+/]+=*$/;
@@ -83,7 +83,9 @@ function importedMedia(m, dropped) {
   }
   if (row.mime_type != null && !MIME.test(String(row.mime_type))) row.mime_type = null;
   if (typeof m.data_url === 'string') {
-    if (RASTER_DATA_URL.test(m.data_url)) row.data_url = m.data_url;
+    // Export inlines up to 1 MB of bytes (about 1.37 MB of base64); larger is dropped.
+    if (m.data_url.length > LIMITS.data_url_chars) dropped.data_urls++;
+    else if (RASTER_DATA_URL.test(m.data_url)) row.data_url = m.data_url;
     else if (/^data:image\/svg\+xml[;,]/i.test(m.data_url)) {
       try { row.data_url = require('../domain/svgMedia').sanitizeSvgDataUrl(m.data_url).data_url; } catch { dropped.data_urls++; }
     } else dropped.data_urls++;
@@ -147,7 +149,7 @@ function contentHash(a) {
 // same state hashes the same whenever, and by whichever ARK, it's exported.
 function bundleHash(b) {
   return sha256(canonical({
-    format: b.format, ark_id: b.source?.ark_id, scope: b.scope, entry_relation: b.entry_relation,
+    format: b.format, ark_id: b.source?.ark_id, scope: b.scope, entry_relations: b.entry_relations,
     artifacts: b.artifacts, relations: b.relations, history: b.history,
     ledger: b.ledger, media: b.media, omitted: b.omitted,
   }));
@@ -311,12 +313,19 @@ async function exportArk(ctx, payload, packet) {
     .sort(byKey('artifact_id', 'sort_order', 'content_hash', 'url'));
 
   omitted.references = refs.n;
+  // How each Ark in the bundle links its members (its template's entry
+  // relation), so an import keeps them members even where that template, and
+  // so that relation, isn't available.
+  const entry_relations = {};
+  for (const a of artifacts) {
+    if (a.artifact_type !== 'ark') continue;
+    const c = a.id === ark_id ? contract : (a.template_id ? await TemplateResolver.resolve(a.template_id) : null);
+    entry_relations[a.id] = c?.entry_relation || 'contains';
+  }
   const bundle = {
     format: FORMAT,
     scope: public_only ? 'public' : 'owner',
-    // How the Ark links its members, so an import keeps them members even
-    // where the Ark's template (and so its entry relation) isn't available.
-    entry_relation: entryRelation,
+    entry_relations,
     source: { ark_id, ark_version: ARK_VERSION, exported_at: new Date().toISOString() },
     artifacts, relations, history, ledger, media, omitted,
   };
@@ -350,9 +359,16 @@ function validate(bundle) {
     if (!ids.has(r.source) || !ids.has(r.target)) throw fail('A relation points outside the bundle');
     if (DROPPED_RELATIONS.has(r.relation_type)) throw fail(`Relation "${r.relation_type}" can't be imported`);
   }
-  if (bundle.entry_relation != null && (typeof bundle.entry_relation !== 'string' || !/^[a-z_]{1,64}$/.test(bundle.entry_relation) || DROPPED_RELATIONS.has(bundle.entry_relation))) {
-    throw fail('The bundle\'s entry_relation is not a relation type');
+  if (bundle.entry_relations != null) {
+    const er = bundle.entry_relations;
+    if (typeof er !== 'object' || Array.isArray(er)) throw fail('entry_relations must be an object');
+    const arks = new Set(bundle.artifacts.filter(a => a.artifact_type === 'ark').map(a => a.id));
+    for (const [id, type] of Object.entries(er)) {
+      if (!arks.has(id)) throw fail('entry_relations names something that is not an Ark in the bundle');
+      if (typeof type !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(type) || DROPPED_RELATIONS.has(type)) throw fail(`"${type}" is not a usable entry relation`);
+    }
   }
+  if (bundle.media.length > LIMITS.media) throw fail(`More than ${LIMITS.media} media rows`);
   for (const e of bundle.history) if (!e || !ids.has(e.artifact_id)) throw fail('An event belongs to no artifact in the bundle');
   checkHistory(bundle, ids);
   for (const m of bundle.media) if (!ids.has(m.artifact_id)) throw fail('Media belongs to no artifact in the bundle');
@@ -402,7 +418,7 @@ function checkHistory(bundle, ids) {
   }
   if (total > LIMITS.history_bytes) throw fail(`History is over ${LIMITS.history_bytes} bytes`);
   for (const l of bundle.ledger) {
-    const ok = l && typeof l.id === 'string' && l.id.length <= 64 && typeof l.action === 'string' && /^[a-z_]+(\.[a-z_]+){1,3}$/.test(l.action)
+    const ok = l && typeof l.id === 'string' && l.id.length <= 64 && typeof l.action === 'string' && /^[a-z_][a-z0-9_]*(\.[a-z0-9_]+){1,3}$/.test(l.action)
       && (l.status == null || (typeof l.status === 'string' && l.status.length <= 32))
       && [l.opened_at, l.closed_at].every(t => t == null || !Number.isNaN(Date.parse(t)));
     if (!ok) throw fail('A ledger entry has an unexpected shape');
@@ -476,14 +492,18 @@ async function importArk(ctx, payload, packet) {
       idMap.set(a.id, art.id);
     }
 
-    // The Ark's members join it through the entry relation it will have here:
-    // its template's, when the template is on this instance, else contains.
-    const sourceEntry = bundle.entry_relation || 'contains';
-    const rootTemplate = root.template_id && templates.get(root.template_id) ? await TemplateResolver.resolve(root.template_id) : null;
-    const targetEntry = rootTemplate?.entry_relation || 'contains';
+    // Each Ark's members join it through the entry relation it has here: its
+    // template's, when the template is on this instance, else contains. A
+    // bundle without entry_relations (older) used contains for every Ark.
+    const targetEntry = new Map();
+    for (const a of ordered.filter(x => x.artifact_type === 'ark')) {
+      const t = a.template_id && templates.get(a.template_id) ? await TemplateResolver.resolve(a.template_id) : null;
+      targetEntry.set(a.id, t?.entry_relation || 'contains');
+    }
+    const sourceEntry = id => bundle.entry_relations?.[id] || 'contains';
     for (const r of bundle.relations) {
-      const isEntry = r.source === root.id && r.relation_type === sourceEntry;
-      const type = isEntry ? targetEntry : r.relation_type;
+      const isEntry = targetEntry.has(r.source) && r.relation_type === sourceEntry(r.source);
+      const type = isEntry ? targetEntry.get(r.source) : r.relation_type;
       if (!isEntry && !IMPORT_RELATIONS.has(type)) { dropped.relations++; continue; }
       await new ArtifactRelation({
         source_artifact_id: idMap.get(r.source), target_artifact_id: idMap.get(r.target),
@@ -534,4 +554,4 @@ async function importArk(ctx, payload, packet) {
 }
 
 module.exports = { export: exportArk, import: importArk };
-module.exports._internals = { canonical, contentHash, bundleHash, FORMAT };
+module.exports._internals = { canonical, contentHash, bundleHash, FORMAT, LIMITS };
