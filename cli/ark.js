@@ -31,6 +31,7 @@
 //   ark fork <name> <new-name>                     copy a whole local instance, versioned
 //   ark export <ark_id> > ark.bundle.json          one Ark, its history and a ledger summary (ark.export)
 //   ark import <bundle.json>                       a copy of an exported Ark, private, new ids (ark.import)
+//   ark export --all [--private] --out <dir>       one bundle per Ark (public ones, as a visitor sees them, unless --private)
 //   ark publish <pipeline_slug> <bucket>            cache bucket -> local Ark -> cloud Supabase
 //   ark seed-projects                              project-base + developer template (idempotent)
 //   ark serve [--port n] [--read-only]              Mission Control on 127.0.0.1 (token-gated)
@@ -128,6 +129,8 @@ const USAGE = [
   "  ark fork <name> <new-name>                     copy a whole local instance, versioned",
   "  ark export <ark_id> > ark.bundle.json          one Ark, its history and a ledger summary",
   "  ark import <bundle.json>                       a copy of an exported Ark: private, new ids",
+  "  ark export --all [--private] [--out <dir> | --dry-run]   every public Ark (or every Ark, --private), one bundle each",
+  "               [--remote --user <id> --role <ROLE>]   read a Supabase instance instead of a local vessel",
   "  ark publish <pipeline_slug> <bucket>            cache bucket -> local Ark -> cloud Supabase",
   "               [--dry-run] [--cloud-actor <id>] [--device-label <name>]",
   "  ark seed-projects                              project-base + developer template (idempotent)",
@@ -321,6 +324,10 @@ function parseArgs(argv) {
     else if (arg === '--cancel-running') opts.cancelRunning = true;
     else if (arg === '--skip-missed')  opts.skipMissed = true;
     else if (arg === '--anyway')       opts.anyway     = true;
+    else if (arg === '--all')          opts.all        = true;
+    else if (arg === '--private')      opts.private    = true;
+    else if (arg === '--out')          opts.out        = rest[++i];
+    else if (arg === '--remote')       opts.remote     = true;
     else positional.push(arg);
   }
   return { command, positional, payload, opts };
@@ -709,6 +716,50 @@ async function runStart(opts) {
   return runServe({ ...opts, ready: true, open: !opts.noOpen });
 }
 
+// `ark export --all [--private] [--out <dir> | --dry-run] [--remote --user <id> --role <ROLE>]`
+// --remote reads the Supabase instance this environment points at (SUPABASE_*
+// or ark.host.js), as an explicit user: nothing is provisioned there. Without
+// --all it exports the one Ark named, in full, like `ark export <id>`.
+async function runExportAll(positional, opts) {
+  const realLog = console.log.bind(console);
+  console.log = (...args) => console.error(...args);
+  const { dispatch } = require('../index');
+
+  let ctx;
+  if (opts.remote) {
+    if (!opts.user_id || !(opts.role in ROLE_RANK)) {
+      console.error('--remote needs --user <id> --role <ADMIN|PARTNER|TECH|USER>: a shared instance gets no auto-provisioned identity.');
+      process.exitCode = 2;
+      return;
+    }
+    await require('../core/bootstrap').bootstrap({});
+    ctx = { store_id: opts.store_id, user_id: opts.user_id, role: opts.role, rank: ROLE_RANK[opts.role], source: 'cli' };
+  } else {
+    await bootLocal({ dbPath: resolveDbPath(opts) });
+    const local = await ensureLocalIdentity({ store_id: opts.store_id, persona: opts.persona, name: opts.name });
+    ctx = { store_id: opts.store_id, source: 'cli', ark_actor_id: local.ark_actor_id, role: local.role, rank: local.rank };
+  }
+
+  try {
+    if (!opts.all) {
+      if (!positional[0]) throw Object.assign(new Error('Usage: ark export <ark_id> | ark export --all'), { code: 'USAGE' });
+      const { data } = await dispatch({ action: 'ark.export', payload: { ark_id: positional[0] } }, ctx);
+      realLog(JSON.stringify(data.bundle, null, 2));
+      return;
+    }
+    const { exportAll } = require('./exportAll');
+    const index = await exportAll({ dispatch, ctx, out: opts.out, includePrivate: !!opts.private, dryRun: !!opts.dryRun, log: m => console.error(m) });
+    const t = index.totals;
+    realLog(`${opts.dryRun ? 'Would export' : 'Exported'} ${t.arks} ${index.scope === 'public' ? 'public ' : ''}Ark${t.arks === 1 ? '' : 's'}: ${t.artifacts} artifact${t.artifacts === 1 ? '' : 's'}, ${t.media} media, ${(t.bytes / 1e6).toFixed(1)} MB` +
+      `${t.omitted_artifacts ? `, ${t.omitted_artifacts} left out` : ''}${opts.dryRun ? '' : ` → ${opts.out}`}`);
+    for (const e of index.errors) console.error(`  ${e.title}: ${e.code} ${e.message}`);
+    if (index.errors.length) process.exitCode = 1;
+  } catch (err) {
+    console.error(JSON.stringify({ ok: false, action: 'ark.export', error: { code: err.code || 'ACTION_ERROR', message: err.message } }, null, 2));
+    process.exitCode = 1;
+  }
+}
+
 async function runSeedProjects(opts) {
   const realLog = console.log.bind(console);
   console.log = (...args) => console.error(...args);
@@ -1041,6 +1092,14 @@ async function main() {
   }
   if (command === 'seed-projects') {
     return runSeedProjects(opts);
+  }
+  if (opts.remote && command !== 'export') {
+    console.error('--remote is only for ark export');
+    process.exitCode = 2;
+    return;
+  }
+  if (command === 'export' && (opts.all || opts.remote)) {
+    return runExportAll(positional, opts);
   }
   if (command === 'serve') {
     return runServe({ ...opts, open: !!opts.open });

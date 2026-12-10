@@ -1,0 +1,102 @@
+'use strict';
+
+// ark.export public_only and ark export --all: a public export holds only
+// what a visitor could see, and a batch export covers the caller's own Arks.
+
+const { test, before } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { bootstrap, _reset } = require('../core/bootstrap');
+const { dispatch } = require('../core/dispatch');
+const { exportAll } = require('../cli/exportAll');
+const { _internals: B } = require('../actions/ArkBundleActions');
+
+const TMP    = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-export-all-test-'));
+const ADMIN  = { ark_actor_id: 'actor-admin', user_id: 1, store_id: 1, role: 'ADMIN', rank: 100, source: 'test' };
+const OTHER  = { ark_actor_id: 'actor-other', user_id: 2, store_id: 1, role: 'USER', rank: 10, source: 'test' };
+const run = (action, payload = {}, ctx = ADMIN) => dispatch({ action, payload }, ctx);
+
+const ids = {};
+before(async () => {
+  _reset();
+  await bootstrap({ db: { driver: 'sqlite', path: path.join(TMP, 'export-all.sqlite') } });
+  const note = async (title, visibility, ctx = ADMIN) =>
+    (await run('artifact.create', { artifact_type: 'note', title, body: title, visibility, skip_default_placement: true }, ctx)).data.artifact.id;
+
+  ids.gallery    = (await run('ark.create', { title: 'Gallery', visibility: 'public' })).data.ark.id;
+  ids.shown      = await note('Shown', 'public');
+  ids.hidden     = await note('Hidden', 'private');
+  ids.shownKid   = await note('Shown child', 'public');
+  ids.hiddensKid = await note('Public child of a private member', 'public');
+  for (const id of [ids.shown, ids.hidden]) await run('ark.add_artifact', { ark_id: ids.gallery, artifact_id: id });
+  await run('artifact.relate', { source_id: ids.shown, target_id: ids.shownKid, relation_type: 'contains' });
+  await run('artifact.relate', { source_id: ids.hidden, target_id: ids.hiddensKid, relation_type: 'contains' });
+  await run('artifact.relate', { source_id: ids.shown, target_id: ids.hidden, relation_type: 'derived_from' });
+
+  ids.drafts  = (await run('ark.create', { title: 'Drafts', visibility: 'private' })).data.ark.id;
+  await run('ark.add_artifact', { ark_id: ids.drafts, artifact_id: await note('Draft', 'private') });
+  ids.theirs  = (await run('ark.create', { title: 'Someone else', visibility: 'public' }, OTHER)).data.ark.id;
+});
+
+test('ark.export public_only: only what a visitor could see, and nothing named from the rest', async () => {
+  const { bundle } = (await run('ark.export', { ark_id: ids.gallery, public_only: true })).data;
+  assert.equal(bundle.scope, 'public');
+  assert.deepEqual(bundle.artifacts.map(a => a.id).sort(), [ids.gallery, ids.shown, ids.shownKid].sort());
+  const text = JSON.stringify(bundle);
+  for (const id of [ids.hidden, ids.hiddensKid]) assert.ok(!text.includes(id), 'a private member, and a child reached only through it, appear nowhere');
+  assert.ok(bundle.artifacts.every(a => a.context.visibility === 'public'));
+
+  const full = (await run('ark.export', { ark_id: ids.gallery })).data.bundle;
+  assert.equal(full.scope, 'owner');
+  assert.equal(full.artifacts.length, 5);
+  assert.notEqual(full.bundle_hash, bundle.bundle_hash);
+
+  await assert.rejects(run('ark.export', { ark_id: ids.drafts, public_only: true }), { status: 409, code: 'ARK_NOT_PUBLIC' });
+});
+
+test("a bundle's scope is covered by its hash", async () => {
+  const { bundle } = (await run('ark.export', { ark_id: ids.gallery, public_only: true })).data;
+  assert.equal(B.bundleHash(bundle), bundle.bundle_hash);
+  assert.notEqual(B.bundleHash({ ...bundle, scope: 'owner' }), bundle.bundle_hash);
+  await assert.rejects(run('ark.import', { bundle: { ...bundle, scope: 'owner' } }), { status: 422, code: 'BUNDLE_INVALID' });
+});
+
+test('export --all: public Arks the caller owns, one bundle each, plus an index', async () => {
+  const out = path.join(TMP, 'out-public');
+  const index = await exportAll({ dispatch, ctx: ADMIN, out });
+  assert.equal(index.scope, 'public');
+  assert.deepEqual(index.arks.map(a => a.title), ['Gallery'], "not the private Ark, not someone else's");
+  assert.equal(index.totals.artifacts, 3);
+  assert.equal(index.errors.length, 0);
+  const files = fs.readdirSync(out).sort();
+  assert.deepEqual(files, [index.arks[0].file, 'index.json'].sort());
+  const written = JSON.parse(fs.readFileSync(path.join(out, index.arks[0].file), 'utf8'));
+  assert.equal(written.bundle_hash, index.arks[0].bundle_hash);
+  assert.ok(!JSON.stringify(written).includes(ids.hidden));
+
+  const again = await exportAll({ dispatch, ctx: ADMIN, out });
+  assert.equal(again.arks[0].bundle_hash, index.arks[0].bundle_hash, 'an earlier export folder is reused, same hash');
+});
+
+test('export --all --private: every Ark the caller owns, in full', async () => {
+  const index = await exportAll({ dispatch, ctx: ADMIN, out: path.join(TMP, 'out-private'), includePrivate: true });
+  assert.equal(index.scope, 'owner');
+  assert.deepEqual(index.arks.map(a => a.title).sort(), ['Drafts', 'Gallery']);
+  assert.equal(index.arks.find(a => a.title === 'Gallery').artifacts, 5);
+});
+
+test('export --all: a dry run writes nothing; a folder that holds something else is refused', async () => {
+  const dry = await exportAll({ dispatch, ctx: ADMIN, dryRun: true });
+  assert.equal(dry.totals.arks, 1);
+  assert.ok(dry.totals.bytes > 0);
+  assert.ok(!dry.arks[0].file);
+
+  const busy = path.join(TMP, 'busy');
+  fs.mkdirSync(busy);
+  fs.writeFileSync(path.join(busy, 'notes.txt'), 'mine');
+  await assert.rejects(exportAll({ dispatch, ctx: ADMIN, out: busy }), { code: 'OUT_NOT_EMPTY' });
+  await assert.rejects(exportAll({ dispatch, ctx: ADMIN }), { code: 'OUT_REQUIRED' });
+});
