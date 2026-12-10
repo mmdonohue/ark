@@ -172,7 +172,9 @@ anything outside the bundle are replaced with `[outside]` and counted in
 `omitted`. Only the Ark's owner, or an admin, can export it. With
 `public_only`, a bundle holds only what a visitor could see: the Ark must be
 public, and so must each member, and a child is included only through a
-public member. The bundle's `scope` (`public` or `owner`) is covered by its
+public member. Its history keeps when each change happened but not what it
+said, so an item edited while private and made public later doesn't carry its
+drafts. The bundle's `scope` (`public` or `owner`) is covered by its
 hash.
 
 `ark export --all --out <dir>` writes one bundle per public Ark (exported
@@ -186,7 +188,30 @@ checked and ledgered, and a public bundle holding anything non-public stops
 before it's written.
 
 `ark import <file>` checks every artifact's hash and the `bundle_hash` before
-writing, and writes nothing if any check fails. The copy gets new ids, is
+writing, and writes nothing if any check fails. The hashes only show a bundle
+wasn't damaged; anyone can recompute them, so they say nothing about where it
+came from. So an import also keeps only what's safe: `https` media URLs,
+raster `data:image/*` URLs, SVG only after the same sanitizer uploads use, the
+`is_arc` context key (a boolean, on an Ark), and a fixed list of relation
+types. The bundle records how each Ark in it links its members
+(`entry_relations`, by Ark id), and those links come in as the entry relation
+that Ark has here (its template's when that template exists, otherwise
+`contains`), so members stay members whatever the type was called, nested
+Arks included. An import takes at most 50,000 media rows, and an inline image
+over the export's 1 MB cap is dropped. Anything else is dropped and counted in the import's notes. Metadata
+keys ARK reads as authority (`provenance`, `template_provenance`,
+`source_hash`, `rank`, `seravanna_user_id`, `capabilities`, `in_catalog`,
+`price`, `availability`, `fulfillment`) are kept as evidence under
+`provenance.source`, where nothing reads them; the rest of an artifact's
+metadata is its own content. A media row keeps only its display role
+(`representation_role: archival_master`); the rest of its metadata, file paths
+included, goes under `metadata.source`. Its `content_hash` is recomputed from
+the bytes when they're inline, and left empty otherwise. History events and
+ledger entries must have the expected fields and shapes (at most 20,000
+events, 256 KB per payload, 20 MB in all), and only those fields are stored.
+Operational records (tasks, workflows, runs, events, reviews, library
+proposals, pipelines, repositories) are never exported, and a bundle holding
+one is refused, including one exported before this rule. The copy gets new ids, is
 private and owned by the importer, grants no capabilities, and records where
 each artifact came from in `metadata.provenance.import`. The history travels
 as one `artifact.imported` event per artifact and is never replayed. Importing
