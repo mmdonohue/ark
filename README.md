@@ -125,6 +125,7 @@ ark publish <pipeline_slug> <bucket> [--dry-run]   # cache bucket → local Ark 
 ark fork <name> <new-name>                   # copy a local instance, version bumped
 ark export <ark_id> > ark.bundle.json       # one Ark + history + ledger summary (ark-bundle/1)
 ark import <bundle.json>                     # a private copy with new ids; same bundle twice is one import
+ark export --all [--private] --out <dir>     # every public Ark (or every Ark) you own, one bundle each + index.json
 
 ark seed-projects                            # project-base + developer template (idempotent, upgrades)
 ark serve [--port n] [--read-only]           # Mission Control on 127.0.0.1 — token-gated
@@ -168,7 +169,21 @@ the ledger: id, action, status and times only, for writes. It leaves out
 anything the exporter can't see, other people's likes, identity and template
 types, and relations that grant something (`caretaker`, `steward`). Ids of
 anything outside the bundle are replaced with `[outside]` and counted in
-`omitted`. Only the Ark's owner, or an admin, can export it.
+`omitted`. Only the Ark's owner, or an admin, can export it. With
+`public_only`, a bundle holds only what a visitor could see: the Ark must be
+public, and so must each member, and a child is included only through a
+public member. The bundle's `scope` (`public` or `owner`) is covered by its
+hash.
+
+`ark export --all --out <dir>` writes one bundle per public Ark (exported
+`public_only`) and an `index.json` with hashes, counts and sizes;
+`--private` exports every Ark in full instead, and `--dry-run` only counts.
+As a real user (`--user`), only that user's own Arks are exported, even for an
+admin. `--remote --user <id> --role <ROLE>` reads the Supabase instance the
+environment points at instead of a local vessel, without provisioning
+anything there. Every bundle goes through `ark.export`, so each one is
+checked and ledgered, and a public bundle holding anything non-public stops
+before it's written.
 
 `ark import <file>` checks every artifact's hash and the `bundle_hash` before
 writing, and writes nothing if any check fails. The copy gets new ids, is
