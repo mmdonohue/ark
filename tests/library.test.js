@@ -380,3 +380,19 @@ test('parseExifDate: big-endian blocks, offsets, and blocks with no usable date'
   const zero = Buffer.from(b); zero.write('0000:00:00 00:00:00\0', 44, 'latin1');
   assert.equal(parseExifDate(zero), null, 'an unset camera clock');
 });
+
+test('use_exif: Archive images are never opened for a date or filtered by taken', async () => {
+  const root = path.join(TMP, 'Attic');
+  // Dated outside the range: if it were opened, it would be dropped.
+  await photo(path.join(root, 'archive/1999.jpg'), { IFD2: { DateTimeOriginal: '1999:01:01 00:00:00' } });
+  await photo(path.join(root, 'archive/undated.jpg'), null);
+  await photo(path.join(root, 'recent.jpg'), { IFD2: { DateTimeOriginal: '2024:05:05 05:05:05' } });
+
+  const p = (await run('library.propose', { root, use_exif: true, rules: { archive: ['archive/**'], taken: { after: '2023-01-01' } } })).data.proposal;
+  const archived = p.archive.map(ref => p.files.find(f => f.ref === ref));
+  assert.deepEqual(archived.map(f => f.path).sort(), ['archive/1999.jpg', 'archive/undated.jpg']);
+  assert.ok(archived.every(f => !f.taken), 'no capture date was read');
+  assert.ok(!p.excluded.some(e => e.path.startsWith('archive/')), 'none dropped by taken');
+  assert.equal(p.files.find(f => f.path === 'recent.jpg').taken, '2024-05-05T05:05:05.000Z');
+  assert.ok(!calls[calls.length - 1].some(f => f.path.startsWith('archive/')));
+});
