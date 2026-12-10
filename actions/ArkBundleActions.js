@@ -72,7 +72,7 @@ function contentHash(a) {
 // same state hashes the same whenever, and by whichever ARK, it's exported.
 function bundleHash(b) {
   return sha256(canonical({
-    format: b.format, ark_id: b.source?.ark_id,
+    format: b.format, ark_id: b.source?.ark_id, scope: b.scope,
     artifacts: b.artifacts, relations: b.relations, history: b.history,
     ledger: b.ledger, media: b.media, omitted: b.omitted,
   }));
@@ -105,12 +105,19 @@ const byKey = (...keys) => (a, b) => {
 
 // ── ark.export ─────────────────────────────────────────────────────────────
 
+// What a visitor could see. public_only exports through this lens, so the
+// bundle holds what's already public and nothing else.
+const GUEST_VIEW = { rank: 0 };
+
 async function exportArk(ctx, payload, packet) {
-  const { ark_id } = payload;
+  const { ark_id, public_only = false } = payload;
   if (!ark_id) throw new Error('ark_id is required');
   await assertOwnerOrAdmin(ctx, ark_id, { label: 'Ark' });
   const ark = await Artifact.findById(ark_id, ctx);
   if (!ark || ark.get('artifact_type') !== 'ark') throw Object.assign(new Error('Ark not found'), { status: 404 });
+  if (public_only && !Artifact.canSee(ark.data, GUEST_VIEW)) {
+    throw Object.assign(new Error('This Ark is private; export it without public_only'), { status: 409, code: 'ARK_NOT_PUBLIC' });
+  }
 
   const templateId = ark.get('template_id') || ark.get('context')?.template_id;
   const contract = templateId ? await TemplateResolver.resolve(templateId) : null;
@@ -121,24 +128,31 @@ async function exportArk(ctx, payload, packet) {
   const { data: memberRels } = await Artifact.db.from('artifact_relations').select('target_artifact_id')
     .eq('source_artifact_id', ark_id).eq('relation_type', entryRelation);
   const memberIds = [...new Set((memberRels || []).map(r => r.target_artifact_id))];
-  let childIds = [];
+  let childRels = [];
   if (memberIds.length) {
-    const { data: childRels } = await Artifact.db.from('artifact_relations').select('target_artifact_id')
+    const { data } = await Artifact.db.from('artifact_relations').select('source_artifact_id, target_artifact_id')
       .in('source_artifact_id', memberIds).eq('relation_type', 'contains');
-    childIds = (childRels || []).map(r => r.target_artifact_id);
+    childRels = data || [];
   }
+  const childIds = childRels.map(r => r.target_artifact_id);
   const candidateIds = [...new Set([...memberIds, ...childIds])].filter(id => id !== ark_id);
 
   const omitted = { artifacts: 0, relations: 0, references: 0, data_urls: 0 };
   let rows = [ark.data];
   if (candidateIds.length) {
     const { data } = await Artifact.db.from('artifacts').select('*').in('id', candidateIds);
-    for (const row of data || []) {
-      const keep = Artifact._isVisibleArtifact(row) && Artifact.canSee(row, ctx)
-        && !(ctx.store_id && row.store_id !== ctx.store_id) && !EXCLUDED_TYPES.has(row.artifact_type);
-      if (keep) rows.push(row); else omitted.artifacts++;
+    const ok = row => Artifact._isVisibleArtifact(row) && Artifact.canSee(row, ctx)
+      && (!public_only || Artifact.canSee(row, GUEST_VIEW))
+      && !(ctx.store_id && row.store_id !== ctx.store_id) && !EXCLUDED_TYPES.has(row.artifact_type);
+    const found = data || [];
+    const keptMembers = new Set(found.filter(r => memberIds.includes(r.id) && ok(r)).map(r => r.id));
+    // A visitor only reaches a child through a member they can see.
+    const reachable = new Set([...keptMembers, ...childRels
+      .filter(r => !public_only || keptMembers.has(r.source_artifact_id)).map(r => r.target_artifact_id)]);
+    for (const row of found) {
+      if (ok(row) && reachable.has(row.id)) rows.push(row); else omitted.artifacts++;
     }
-    omitted.artifacts += candidateIds.length - (data || []).length;
+    omitted.artifacts += candidateIds.length - found.length;
   }
   const ids = rows.map(r => r.id);
   const inBundle = new Set(ids);
@@ -221,6 +235,7 @@ async function exportArk(ctx, payload, packet) {
   omitted.references = refs.n;
   const bundle = {
     format: FORMAT,
+    scope: public_only ? 'public' : 'owner',
     source: { ark_id, ark_version: ARK_VERSION, exported_at: new Date().toISOString() },
     artifacts, relations, history, ledger, media, omitted,
   };
