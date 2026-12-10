@@ -21,10 +21,50 @@ const ARK_VERSION = require('../utils/arkHome').ownPackage()?.version || 'embedd
 const FORMAT = 'ark-bundle/1';
 
 // Types that carry identity or authority on the instance they live on.
-const EXCLUDED_TYPES = new Set(['workspace', 'vessel_mode', 'role', 'store', 'user', 'template']);
+const EXCLUDED_TYPES = new Set([
+  'workspace', 'vessel_mode', 'role', 'store', 'user', 'template',
+  // Operational records: their meaning (and authority) lives in context, and
+  // a planted 'proposed' task would land in approval.queue. Bundles carry
+  // content, not operations.
+  'task', 'workflow', 'workflow_run', 'event', 'review', 'library_proposal', 'pipeline', 'repository',
+]);
 // Relations that grant something (caretaker, steward) or point at the
 // instance's own templates.
 const DROPPED_RELATIONS = new Set(['caretaker', 'steward', 'uses_template']);
+
+// What an import keeps. A bundle's hashes only show it wasn't damaged, not
+// where it came from: anyone can recompute them. So everything a page might
+// render or act on is allowlisted, and the rest is dropped and counted.
+const IMPORT_RELATIONS = new Set([
+  'contains', 'derived_from', 'supersedes', 'moved_from', 'published_to', 'related_to',
+  'representations_of_same_capture', 'produced', 'evidence', 'composes', 'follows',
+]);
+const IMPORT_CONTEXT_KEYS = ['is_arc'];
+const RASTER_DATA_URL = /^data:image\/(png|jpeg|gif|webp|avif|heic|heif);base64,[A-Za-z0-9+/]+=*$/;
+const MIME = /^[a-z]+\/[a-z0-9.+-]+$/i;
+
+const httpsOrNull = v => {
+  if (typeof v !== 'string') return null;
+  try { return new URL(v).protocol === 'https:' ? v : null; } catch { return null; }
+};
+
+// One media row as an import stores it, plus what was dropped from it.
+function importedMedia(m, dropped) {
+  const row = {};
+  for (const f of MEDIA_FIELDS) if (m[f] !== undefined) row[f] = m[f];
+  for (const f of ['url', 'thumbnail_url']) {
+    if (row[f] != null && !httpsOrNull(row[f])) { row[f] = null; dropped.media_urls++; }
+  }
+  if (row.mime_type != null && !MIME.test(String(row.mime_type))) row.mime_type = null;
+  if (typeof m.data_url === 'string') {
+    if (RASTER_DATA_URL.test(m.data_url)) row.data_url = m.data_url;
+    else if (/^data:image\/svg\+xml[;,]/i.test(m.data_url)) {
+      try { row.data_url = require('../domain/svgMedia').sanitizeSvgDataUrl(m.data_url).data_url; } catch { dropped.data_urls++; }
+    } else dropped.data_urls++;
+  }
+  row.metadata = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+  return row;
+}
 // Other people's activity, not the Ark's history.
 const OTHERS_EVENTS = new Set(['artifact.liked', 'artifact.unliked']);
 // Ledger entries that changed the Ark. Reads would make the bundle differ
@@ -200,7 +240,10 @@ async function exportArk(ctx, payload, packet) {
       if (related && !inBundle.has(related)) { related = null; refs.n++; }
       return {
         artifact_id: e.artifact_id, event_type: e.event_type, event_name: e.event_name ?? null,
-        payload: scrub(e.payload || {}, allowed, refs), related_artifact_id: related,
+        // A public export carries when things happened, not what they said:
+        // an item edited while private and made public later would otherwise
+        // ship its private drafts.
+        payload: public_only ? {} : scrub(e.payload || {}, allowed, refs), related_artifact_id: related,
         actor: actorLabel(e.actor_id), created_at: e.created_at ?? null,
       };
     });
@@ -275,10 +318,27 @@ function validate(bundle) {
   return root;
 }
 
-// Private, and none of the instance-level roles an Ark can hold.
-function importedContext(context) {
-  const { display: _d, is_ephemera: _e, is_archive: _a, ...rest } = context || {};
-  return { ...rest, visibility: 'private' };
+// Private, and only the keys that describe content. State, schedules,
+// display, and the singleton roles (Ephemera, Archive) stay behind.
+function importedContext(context, dropped) {
+  const out = { visibility: 'private' };
+  for (const [k, v] of Object.entries(context || {})) {
+    if (IMPORT_CONTEXT_KEYS.includes(k)) out[k] = v;
+    else if (k !== 'visibility') dropped.context_keys++;
+  }
+  return out;
+}
+
+// provenance and template_provenance are ARK's own records (a library
+// item's key, the contract an Ark was made under). A bundle's versions are
+// kept as evidence under provenance.source, where nothing keys on them.
+function importedMetadata(metadata, source) {
+  const { provenance, template_provenance, ...rest } = metadata && typeof metadata === 'object' ? metadata : {};
+  const carried = {
+    ...(provenance !== undefined ? { provenance } : {}),
+    ...(template_provenance !== undefined ? { template_provenance } : {}),
+  };
+  return { ...rest, provenance: { import: source, ...(Object.keys(carried).length ? { source: carried } : {}) } };
 }
 
 async function _deleteImported(newIds) {
@@ -315,6 +375,7 @@ async function importArk(ctx, payload, packet) {
   }
 
   const importedAt = new Date().toISOString();
+  const dropped = { media_urls: 0, data_urls: 0, context_keys: 0, relations: 0 };
   const idMap = new Map();
   const ordered = [root, ...bundle.artifacts.filter(a => a !== root)];
   const historyOf = new Map();
@@ -327,18 +388,19 @@ async function importArk(ctx, payload, packet) {
     for (const a of ordered) {
       const template_id = a.template_id && templates.get(a.template_id) ? a.template_id : null;
       const source = { bundle_hash: hash, source_ark_id: root.id, source_artifact_id: a.id, source_content_hash: a.content_hash, imported_at: importedAt };
-      const metadata = { ...(a.metadata || {}), provenance: { ...(a.metadata?.provenance || {}), import: source } };
+      const metadata = importedMetadata(a.metadata, source);
       const slug = a.artifact_type === 'ark' ? await resolveSlug(ctx.store_id, toSlug(a.title || 'ark') || 'ark') : a.slug;
       const art = new Artifact({
         artifact_type: a.artifact_type, title: a.title, slug, summary: a.summary, body: a.body,
         status: a.status || 'draft', tag_keys: a.tag_keys || [], domain_id: a.domain_id, template_id,
-        published_at: a.published_at, metadata, context: importedContext(a.context),
+        published_at: a.published_at, metadata, context: importedContext(a.context, dropped),
       }, { context: ctx });
       await art.save();
       idMap.set(a.id, art.id);
     }
 
     for (const r of bundle.relations) {
+      if (!IMPORT_RELATIONS.has(r.relation_type)) { dropped.relations++; continue; }
       await new ArtifactRelation({
         source_artifact_id: idMap.get(r.source), target_artifact_id: idMap.get(r.target),
         relation_type: r.relation_type, order_index: r.order_index, metadata: r.metadata || {},
@@ -346,10 +408,7 @@ async function importArk(ctx, payload, packet) {
     }
 
     for (const m of bundle.media) {
-      const row = { artifact_id: idMap.get(m.artifact_id) };
-      for (const f of MEDIA_FIELDS) if (m[f] !== undefined) row[f] = m[f];
-      if (typeof m.data_url === 'string') row.data_url = m.data_url;
-      await new ArtifactMedia(row, { context: ctx }).save();
+      await new ArtifactMedia({ ...importedMedia(m, dropped), artifact_id: idMap.get(m.artifact_id) }, { context: ctx }).save();
     }
 
     // History is kept, never replayed: one record per artifact of what
@@ -362,7 +421,7 @@ async function importArk(ctx, payload, packet) {
         payload: {
           bundle_hash: hash, source_ark_id: root.id, source_artifact_id: a.id, source_content_hash: a.content_hash,
           history: historyOf.get(a.id) || [],
-          ...(a === root ? { ledger: bundle.ledger, omitted: bundle.omitted || {} } : {}),
+          ...(a === root ? { ledger: bundle.ledger, omitted: bundle.omitted || {}, dropped } : {}),
         },
       });
     }
@@ -372,6 +431,9 @@ async function importArk(ctx, payload, packet) {
   }
 
   const ark_id = idMap.get(root.id);
+  for (const [what, n] of Object.entries(dropped)) {
+    if (n) notes.push(`${n} ${what.replace('_', ' ')} weren't safe to keep and were dropped`);
+  }
   packet._objects['ark'] = { id: ark_id };
   packet.log.push(`ark.import → ${ark_id}: ${idMap.size} artifacts from ${hash.slice(0, 19)}`);
   return {

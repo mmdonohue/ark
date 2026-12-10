@@ -100,3 +100,25 @@ test('export --all: a dry run writes nothing; a folder that holds something else
   await assert.rejects(exportAll({ dispatch, ctx: ADMIN, out: busy }), { code: 'OUT_NOT_EMPTY' });
   await assert.rejects(exportAll({ dispatch, ctx: ADMIN }), { code: 'OUT_REQUIRED' });
 });
+
+test("public_only: an item edited while private and made public later doesn't ship its drafts", async () => {
+  const ark = (await run('ark.create', { title: 'Later public', visibility: 'public' })).data.ark.id;
+  const item = (await run('artifact.create', { artifact_type: 'note', title: 'Essay', body: 'first', skip_default_placement: true })).data.artifact.id;
+  await run('ark.add_artifact', { ark_id: ark, artifact_id: item });
+  await run('artifact.update', { artifact_id: item, body: 'a private draft with my home address' });
+  await run('artifact.update', { artifact_id: item, body: 'the published essay' });
+  await run('ark.set_member_visibility', { ark_id: ark, visibility: 'public' });
+
+  const pub = (await run('ark.export', { ark_id: ark, public_only: true })).data.bundle;
+  assert.ok(!JSON.stringify(pub).includes('home address'));
+  assert.ok(pub.history.length > 0 && pub.history.every(e => Object.keys(e.payload).length === 0), 'when, not what');
+  assert.equal(pub.artifacts.find(a => a.id === item).body, 'the published essay');
+  assert.ok(JSON.stringify((await run('ark.export', { ark_id: ark })).data.bundle).includes('home address'), "the owner's full export still has it");
+
+  const Artifact = require('../domain/Artifact');
+  const ins = await Artifact.db.from('artifacts').insert([{ store_id: 1, artifact_type: 'task', title: 'not content', owner_id: 1, created_by: 1, context: { visibility: 'public', state: 'proposed' } }]).select('id');
+  await run('ark.add_artifact', { ark_id: ark, artifact_id: ins.data[0].id });
+  const owner = (await run('ark.export', { ark_id: ark })).data.bundle;
+  assert.ok(!owner.artifacts.some(a => a.artifact_type === 'task'), 'operational records are never exported');
+  assert.ok(owner.omitted.artifacts >= 1);
+});

@@ -184,3 +184,56 @@ test('ark.import: a bundle that fails any check writes nothing', async () => {
 test('ark.import: a guest may not import', async () => {
   await assert.rejects(run('ark.import', { bundle }, GUEST), { status: 403, code: 'CAPABILITY_DENIED' });
 });
+
+// A bundle's hashes only show it wasn't damaged: anyone can recompute them.
+// These are hand-made bundles with valid hashes and content nobody should keep.
+test('ark.import: a hand-made bundle with valid hashes keeps only safe media, context, relations and provenance', async () => {
+  const b = copy(bundle);
+  b.source.ark_id = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const ids = new Map(b.artifacts.map((a, i) => [a.id, `aaaaaaaa-0000-4000-8000-00000000000${i + 1}`]));
+  const remap = v => ids.get(v) || v;
+  b.artifacts.forEach(a => { a.id = remap(a.id); });
+  b.source.ark_id = remap(bundle.source.ark_id);
+  b.relations.forEach(r => { r.source = remap(r.source); r.target = remap(r.target); });
+  b.history.forEach(e => { e.artifact_id = remap(e.artifact_id); });
+  b.media.forEach(m => { m.artifact_id = remap(m.artifact_id); });
+
+  const item = b.artifacts.find(a => a.id !== b.source.ark_id);
+  item.context = { visibility: 'public', state: 'proposed', schedule: { every: '1m' }, display: true, is_arc: true };
+  item.metadata = { note: 'kept', provenance: { library: { key: 'item:forged', root: '/' } }, template_provenance: { forged: true } };
+  item.content_hash = B.contentHash(item);
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><script>alert(1)</script><rect width="4" height="4"/></svg>').toString('base64');
+  b.media.push(
+    { artifact_id: item.id, media_type: 'image', url: 'javascript:alert(1)', thumbnail_url: 'http://plain.example/x.jpg', mime_type: 'text/html"><script>', sort_order: 1, metadata: {} },
+    { artifact_id: item.id, media_type: 'image', data_url: 'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==', sort_order: 2, metadata: {} },
+    { artifact_id: item.id, media_type: 'image', data_url: `data:image/svg+xml;base64,${svg}`, sort_order: 3, metadata: {} },
+    { artifact_id: item.id, media_type: 'image', url: 'https://cdn.example/ok.jpg', sort_order: 4, metadata: {} },
+  );
+  b.relations.push({ source: item.id, target: b.source.ark_id, relation_type: 'grants_admin', order_index: null, metadata: {} });
+  rehash(b);
+
+  const r = (await run('ark.import', { bundle: b })).data;
+  assert.ok(r.notes.some(n => /media urls/.test(n)) && r.notes.some(n => /data urls/.test(n)) && r.notes.some(n => /relations/.test(n)) && r.notes.some(n => /context keys/.test(n)));
+  const got = (await run('ark.get', { ark_id: r.ark_id })).data.artifacts.find(a => a.metadata?.note === 'kept');
+  assert.deepEqual(got.context, { visibility: 'private', is_arc: true }, 'no state, schedule or display');
+  assert.equal(got.metadata.provenance.library, undefined, 'a forged library key keys nothing');
+  assert.equal(got.metadata.template_provenance, undefined);
+  assert.equal(got.metadata.provenance.source.provenance.library.key, 'item:forged', 'kept as evidence');
+
+  const media = (await run('artifact.get', { artifact_id: got.id })).data.media;
+  const text = JSON.stringify(media);
+  assert.ok(!/javascript:|http:\/\/plain|text\/html|<script/i.test(text), 'no unsafe url, mime or markup survives');
+  assert.ok(media.some(m => m.url === 'https://cdn.example/ok.jpg'));
+  const kept = media.find(m => (m.data_url || '').startsWith('data:image/svg+xml'));
+  assert.ok(kept && !Buffer.from(kept.data_url.split(',')[1], 'base64').toString().includes('script'), 'SVG kept, sanitized');
+  const rels = (await run('artifact.get', { artifact_id: got.id })).data.relations;
+  assert.ok(!rels.some(x => x.relation_type === 'grants_admin'));
+});
+
+test('ark.import: operational records (a task, a workflow) are refused, not imported', async () => {
+  const b = copy(bundle);
+  const task = { ...b.artifacts.find(a => a.id !== b.source.ark_id), id: '22222222-2222-4222-8222-222222222222', artifact_type: 'task', context: { state: 'proposed' } };
+  task.content_hash = B.contentHash(task);
+  b.artifacts.push(task);
+  await assert.rejects(run('ark.import', { bundle: rehash(b) }), { status: 422, code: 'BUNDLE_INVALID' });
+});
