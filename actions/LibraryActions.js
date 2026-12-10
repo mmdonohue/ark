@@ -25,6 +25,7 @@ const { _recordEvent } = require('./ArtifactActions');
 const { resolveSlug }  = require('./ArkActions');
 const { toSlug }       = require('../domain/slug');
 const glob             = require('../utils/glob');
+const { captureDate }  = require('../utils/exif');
 const { _uuidv5, _isDuplicate } = require('./SystemActions')._internals;
 
 const PROFILE_DIR = path.join(__dirname, '..', 'agents', 'library');
@@ -91,7 +92,7 @@ function loadProfile(slug = 'general') {
   };
 }
 
-const RULE_KEYS = ['include', 'exclude', 'archive', 'folders', 'modified'];
+const RULE_KEYS = ['include', 'exclude', 'archive', 'folders', 'modified', 'taken'];
 
 // Every rule only narrows: which subfolders, which files, which dates.
 function normalizeRules(rules = {}) {
@@ -115,24 +116,33 @@ function normalizeRules(rules = {}) {
       return clean;
     }))].sort();
   }
-  if (rules.modified != null) {
-    const m = rules.modified;
-    if (typeof m !== 'object' || Array.isArray(m) || Object.keys(m).some(k => k !== 'after' && k !== 'before') || (m.after == null && m.before == null)) {
-      throw fail(400, 'INVALID_RULES', 'rules.modified takes after and/or before');
+  for (const key of ['modified', 'taken']) {
+    if (rules[key] == null) continue;
+    const m = rules[key];
+    const allowed = key === 'taken' ? ['after', 'before', 'fallback'] : ['after', 'before'];
+    if (typeof m !== 'object' || Array.isArray(m) || Object.keys(m).some(k => !allowed.includes(k)) || (m.after == null && m.before == null)) {
+      throw fail(400, 'INVALID_RULES', `rules.${key} takes after and/or before${key === 'taken' ? ', and fallback' : ''}`);
     }
-    out.modified = {};
+    out[key] = {};
     for (const k of ['after', 'before']) {
       if (m[k] == null) continue;
       const t = Date.parse(m[k]);
-      if (Number.isNaN(t)) throw fail(400, 'INVALID_RULES', `rules.modified.${k}: "${m[k]}" is not a date`);
-      out.modified[k] = new Date(t).toISOString();
+      if (Number.isNaN(t)) throw fail(400, 'INVALID_RULES', `rules.${key}.${k}: "${m[k]}" is not a date`);
+      out[key][k] = new Date(t).toISOString();
     }
-    if (out.modified.after && out.modified.before && out.modified.after >= out.modified.before) {
-      throw fail(400, 'INVALID_RULES', 'rules.modified.after must be before rules.modified.before');
+    if (out[key].after && out[key].before && out[key].after >= out[key].before) {
+      throw fail(400, 'INVALID_RULES', `rules.${key}.after must be before rules.${key}.before`);
+    }
+    if (key === 'taken' && m.fallback != null) {
+      if (m.fallback !== 'modified') throw fail(400, 'INVALID_RULES', 'rules.taken.fallback can only be "modified"');
+      out.taken.fallback = 'modified';
     }
   }
   return out;
 }
+
+const inRange = (ms, { after, before }) =>
+  (!after || ms >= Date.parse(after)) && (!before || ms < Date.parse(before));
 
 // ── Inventory ──────────────────────────────────────────────────────────────
 
@@ -161,8 +171,11 @@ function resolveRoot(root) {
 }
 
 // Every file under root, routed. Links are never followed, and a folder an
-// exclusion covers entirely is never entered.
-async function inventory(root, rules) {
+// exclusion covers entirely is never entered. useExif reads each in-scope
+// image's capture date (opening every one of them, hence opt-in); the taken
+// rule needs it.
+async function inventory(root, rules, { useExif = false } = {}) {
+  if (rules.taken && !useExif) throw fail(400, 'EXIF_REQUIRED', 'rules.taken needs use_exif (--use-exif): it reads every image');
   const include = glob.compile(rules.include);
   const excludeGlobs = [...ALWAYS_EXCLUDE, ...rules.exclude];
   const exclude = glob.compile(excludeGlobs);
@@ -211,6 +224,27 @@ async function inventory(root, rules) {
     }
   };
   walk('');
+
+  // Capture dates, for images still in scope. Other files aren't photos and
+  // pass the taken rule untouched.
+  if (useExif) {
+    const kept = [];
+    for (const f of files) {
+      const ext = path.extname(f.path).slice(1).toLowerCase();
+      if (!IMAGE_EXTS.has(ext)) { kept.push(f); continue; }
+      const abs = path.join(root, f.path);
+      let taken = await captureDate(abs);
+      if (taken) f.taken = taken;
+      if (rules.taken) {
+        if (!taken && rules.taken.fallback === 'modified') taken = new Date(fs.statSync(abs).mtimeMs).toISOString();
+        if (!taken) { excluded.push({ path: f.path, reason: 'no capture date' }); continue; }
+        if (!inRange(Date.parse(taken), rules.taken)) { excluded.push({ path: f.path, reason: 'outside dates' }); continue; }
+      }
+      kept.push(f);
+    }
+    files.length = 0;
+    files.push(...kept);
+  }
 
   for (const f of files) {
     const abs = path.join(root, f.path);
@@ -344,7 +378,8 @@ async function propose(ctx, payload, packet) {
   const root = resolveRoot(payload.root);
   const profile = loadProfile(payload.profile);
   const rules = normalizeRules(payload.rules);
-  const inv = await inventory(root, rules);
+  const use_exif = payload.use_exif === true;
+  const inv = await inventory(root, rules, { useExif: use_exif });
 
   const known = await knownFiles(ctx, root);
   const files = inv.files.map((f, i) => ({ ref: `f${i + 1}`, ...f }));
@@ -390,8 +425,8 @@ async function propose(ctx, payload, packet) {
   const proposal = {
     format: FORMAT, root,
     profile: { slug: profile.slug, version: profile.version, hash: profile.hash },
-    rules, workspace_fingerprint: inv.fingerprint, model_used,
-    files: files.map(({ ref, path: p, kind, size, sha256: s, route }) => ({ ref, path: p, kind, size, sha256: s, route })),
+    rules, use_exif, workspace_fingerprint: inv.fingerprint, model_used,
+    files: files.map(({ ref, path: p, kind, size, sha256: s, route, taken }) => ({ ref, path: p, kind, size, sha256: s, route, ...(taken ? { taken } : {}) })),
     excluded: inv.excluded,
     sub_arks: shaped.sub_arks, items: shaped.items, ephemera: shaped.ephemera,
     existing: [...existing].map(([artifact_id, refs]) => ({ artifact_id, files: refs })),
@@ -490,7 +525,7 @@ async function apply(ctx, payload, packet) {
   let root;
   try {
     root = resolveRoot(proposal.root);
-    const inv = await inventory(root, proposal.rules);
+    const inv = await inventory(root, proposal.rules, { useExif: proposal.use_exif === true });
     if (inv.fingerprint !== proposal.workspace_fingerprint) {
       throw fail(409, 'WORKSPACE_CHANGED', 'Files in the folder changed since this proposal; propose again');
     }
@@ -544,10 +579,11 @@ async function apply(ctx, payload, packet) {
     const notes = fs_.filter(f => f.kind === 'note');
     const body = notes.length ? notes.map(f => fs.readFileSync(path.join(root, f.path), 'utf8')).join('\n\n') : null;
     const type = notes.length ? 'note' : fs_.every(f => f.kind === 'image') ? 'photo' : 'file';
+    const taken = fs_.map(f => f.taken).filter(Boolean).sort()[0] || null;
     const id = await make(key, {
       artifact_type: type, title: title || path.posix.basename(fs_[0].path), summary: summary || null, body,
-      metadata: category ? { library_category: category } : {},
-    }, { kind: 'item', files: fs_.map(f => ({ path: f.path, sha256: f.sha256 })), ...(category ? { category } : {}) });
+      metadata: { ...(category ? { library_category: category } : {}), ...(taken ? { captured_at: taken } : {}) },
+    }, { kind: 'item', files: fs_.map(f => ({ path: f.path, sha256: f.sha256, ...(f.taken ? { taken: f.taken } : {}) })), ...(category ? { category } : {}) });
     if (created.includes(id)) for (const f of fs_.filter(x => x.kind !== 'note')) await addMedia(id, f);
     return id;
   };

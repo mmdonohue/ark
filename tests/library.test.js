@@ -326,3 +326,57 @@ test('rules.modified: files outside the dates are listed as excluded and never r
   assert.deepEqual(q.proposal.files.map(f => f.path).sort(), ['old.jpg', 'old.md']);
   await assert.rejects(run('library.propose', { root, rules: { modified: { after: 'last tuesday' } } }), { status: 400, code: 'INVALID_RULES' });
 });
+
+const photo = async (file, exif) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  let s = require('sharp')({ create: { width: 4, height: 4, channels: 3, background: '#7a7' } }).jpeg();
+  if (exif) s = s.withExif(exif);
+  await s.toFile(file);
+};
+
+test('use_exif: the taken rule needs it, filters images by capture date, and records it', async () => {
+  const root = path.join(TMP, 'Trips');
+  await photo(path.join(root, 'old.jpg'), { IFD2: { DateTimeOriginal: '2021:07:04 12:00:00' } });
+  await photo(path.join(root, 'new.jpg'), { IFD2: { DateTimeOriginal: '2024:08:10 09:30:00', OffsetTimeOriginal: '-07:00' } });
+  await photo(path.join(root, 'undated.jpg'), null);
+  fs.writeFileSync(path.join(root, 'trip.md'), 'Summer trip.');
+  fs.utimesSync(path.join(root, 'undated.jpg'), new Date('2025-01-02'), new Date('2025-01-02'));
+
+  const before = calls.length;
+  await assert.rejects(run('library.propose', { root, rules: { taken: { after: '2023-01-01' } } }), { status: 400, code: 'EXIF_REQUIRED' });
+  assert.equal(calls.length, before, 'refused before anything was sent');
+
+  const p = (await run('library.propose', { root, use_exif: true, rules: { taken: { after: '2023-01-01' } } })).data.proposal;
+  assert.deepEqual(calls[calls.length - 1].map(f => f.path).sort(), ['new.jpg', 'trip.md'], 'notes pass the taken rule');
+  assert.deepEqual(p.excluded.map(e => `${e.path}:${e.reason}`).sort(), ['old.jpg:outside dates', 'undated.jpg:no capture date']);
+  assert.equal(p.files.find(f => f.path === 'new.jpg').taken, '2024-08-10T16:30:00.000Z');
+
+  const fb = (await run('library.propose', { root, use_exif: true, rules: { taken: { after: '2023-01-01', fallback: 'modified' } } })).data.proposal;
+  assert.ok(fb.files.some(f => f.path === 'undated.jpg'), 'falls back to the modification time when asked');
+  await assert.rejects(run('library.propose', { root, use_exif: true, rules: { taken: { after: '2023-01-01', fallback: 'guess' } } }), { status: 400, code: 'INVALID_RULES' });
+
+  const plain = (await run('library.propose', { root })).data.proposal;
+  assert.ok(plain.files.every(f => !f.taken), 'without use_exif no image is opened for its date');
+
+  const withDates = (await run('library.propose', { root, use_exif: true })).data;
+  const r = (await run('library.apply', { proposal_id: withDates.proposal_id, proposal_hash: withDates.proposal_hash })).data;
+  assert.ok(r.created > 0);
+  const { data } = await require('../domain/Artifact').db.from('artifacts').select('metadata').eq('metadata->provenance->library->>root', fs.realpathSync(root));
+  const dated = data.map(d => d.metadata).filter(m => m.captured_at).map(m => m.captured_at).sort();
+  assert.deepEqual(dated, ['2021-07-04T12:00:00.000Z', '2024-08-10T16:30:00.000Z']);
+});
+
+test('parseExifDate: big-endian blocks, offsets, and blocks with no usable date', () => {
+  const { parseExifDate } = require('../utils/exif');
+  const b = Buffer.alloc(64);
+  b.write('MM', 0, 'latin1'); b.writeUInt16BE(42, 2); b.writeUInt32BE(8, 4);
+  b.writeUInt16BE(1, 8); b.writeUInt16BE(0x8769, 10); b.writeUInt16BE(4, 12); b.writeUInt32BE(1, 14); b.writeUInt32BE(26, 18);
+  b.writeUInt16BE(1, 26); b.writeUInt16BE(0x9003, 28); b.writeUInt16BE(2, 30); b.writeUInt32BE(20, 32); b.writeUInt32BE(44, 36);
+  b.write('2019:12:31 23:59:58\0', 44, 'latin1');
+  assert.equal(parseExifDate(b), '2019-12-31T23:59:58.000Z');
+  assert.equal(parseExifDate(Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), b])), '2019-12-31T23:59:58.000Z');
+  assert.equal(parseExifDate(Buffer.from('not exif at all')), null);
+  assert.equal(parseExifDate(b.subarray(0, 30)), null, 'truncated');
+  const zero = Buffer.from(b); zero.write('0000:00:00 00:00:00\0', 44, 'latin1');
+  assert.equal(parseExifDate(zero), null, 'an unset camera clock');
+});

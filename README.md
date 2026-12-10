@@ -164,7 +164,15 @@ routed by `rules`, each of which only narrows. `folders` names the subfolders
 to import; the walk never enters anything else, so files outside them aren't
 listed, hashed or read. `modified: {after, before}` keeps files whose
 modification time falls in that range (`after` inclusive, `before`
-exclusive); the others are listed as excluded. `exclude` leaves files out,
+exclusive); the others are listed as excluded. `taken: {after, before,
+fallback?}` does the same for images by when they were taken (EXIF
+`DateTimeOriginal`, then `DateTimeDigitized`, then `DateTime`, using the
+offset tag when the camera wrote one), and needs `use_exif: true`
+(`--use-exif` in MemTown), because it opens every image in scope; without it
+the import is refused rather than the rule ignored. An image with no capture
+date is excluded as `no capture date` unless `fallback: modified`; other files
+pass the rule. With `use_exif`, capture dates are also recorded on the
+proposal's files and as `captured_at` on the items. `exclude` leaves files out,
 `archive` sends them to the Archive Ark unread, and `include` (default
 everything) limits the rest.
 Secrets and tool folders (`.env`, keys, `.git`, `node_modules`, `.ssh`) are
