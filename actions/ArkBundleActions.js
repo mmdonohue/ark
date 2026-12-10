@@ -1,0 +1,371 @@
+'use strict';
+
+// ark.export / ark.import — one Ark, with its members, their history and a
+// ledger summary, carried between instances as an `ark-bundle/1` JSON file.
+// The copy gets new ids, stays private, and keeps where it came from as
+// provenance: the source has no authority over the copy, and the copy none
+// over the source.
+
+const crypto           = require('crypto');
+const Artifact         = require('../domain/Artifact');
+const ArtifactRelation = require('../domain/ArtifactRelation');
+const ArtifactMedia    = require('../domain/ArtifactMedia');
+const TemplateResolver = require('../core/TemplateResolver');
+const { toSlug }       = require('../domain/slug');
+const { assertOwnerOrAdmin } = require('./_authz');
+const { _recordEvent } = require('./ArtifactActions');
+const { resolveSlug }  = require('./ArkActions');
+const { version: ARK_VERSION } = require('../package.json');
+
+const FORMAT = 'ark-bundle/1';
+
+// Types that carry identity or authority on the instance they live on.
+const EXCLUDED_TYPES = new Set(['workspace', 'vessel_mode', 'role', 'store', 'user', 'template']);
+// Relations that grant something (caretaker, steward) or point at the
+// instance's own templates.
+const DROPPED_RELATIONS = new Set(['caretaker', 'steward', 'uses_template']);
+// Other people's activity, not the Ark's history.
+const OTHERS_EVENTS = new Set(['artifact.liked', 'artifact.unliked']);
+// Ledger entries that changed the Ark. Reads would make the bundle differ
+// every time someone looked at it.
+const WRITE_VERBS = new Set([
+  'create', 'update', 'archive', 'add_media', 'remove_media', 'relate', 'unrelate',
+  'add_artifact', 'remove_artifact', 'move_artifact', 'reorder_artifacts', 'set_member_visibility', 'import',
+]);
+const DATA_URL_CAP = 1_000_000;
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+const MEDIA_FIELDS = ['media_type', 'provider', 'url', 'thumbnail_url', 'title', 'caption', 'alt', 'mime_type',
+  'file_size', 'width', 'height', 'duration_seconds', 'sort_order', 'metadata', 'content_hash'];
+
+const fail = (message, status = 422, code = 'BUNDLE_INVALID') => Object.assign(new Error(message), { status, code });
+
+// ── Hashing ────────────────────────────────────────────────────────────────
+
+// JSON with object keys sorted at every level, so a value hashes the same
+// whichever database or file it came through.
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().filter(k => value[k] !== undefined)
+      .map(k => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+const sha256 = s => `sha256:${crypto.createHash('sha256').update(s, 'utf8').digest('hex')}`;
+
+// The same fields Artifact's own fingerprint covers, canonically encoded.
+function contentHash(a) {
+  return sha256(canonical({
+    artifact_type: a.artifact_type || null,
+    domain_id:     a.domain_id     || null,
+    template_id:   a.template_id   || null,
+    title:         a.title         || null,
+    body:          a.body          || null,
+    summary:       a.summary       || null,
+    tag_keys:      [...(a.tag_keys || [])].sort(),
+    metadata:      a.metadata      || {},
+  }));
+}
+
+// exported_at and the ARK version stay outside the hash: the same Ark in the
+// same state hashes the same whenever, and by whichever ARK, it's exported.
+function bundleHash(b) {
+  return sha256(canonical({
+    format: b.format, ark_id: b.source?.ark_id,
+    artifacts: b.artifacts, relations: b.relations, history: b.history,
+    ledger: b.ledger, media: b.media, omitted: b.omitted,
+  }));
+}
+
+// Replaces every id in `value` that isn't in `allowed`, so nothing outside
+// the bundle is named in it. Counts what it replaced.
+function scrub(value, allowed, counter) {
+  if (typeof value === 'string') {
+    return value.replace(UUID_RE, m => {
+      if (allowed.has(m.toLowerCase())) return m;
+      counter.n++;
+      return '[outside]';
+    });
+  }
+  if (Array.isArray(value)) return value.map(v => scrub(v, allowed, counter));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrub(v, allowed, counter)]));
+  }
+  return value;
+}
+
+const byKey = (...keys) => (a, b) => {
+  for (const k of keys) {
+    const x = String(a[k] ?? ''), y = String(b[k] ?? '');
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+};
+
+// ── ark.export ─────────────────────────────────────────────────────────────
+
+async function exportArk(ctx, payload, packet) {
+  const { ark_id } = payload;
+  if (!ark_id) throw new Error('ark_id is required');
+  await assertOwnerOrAdmin(ctx, ark_id, { label: 'Ark' });
+  const ark = await Artifact.findById(ark_id, ctx);
+  if (!ark || ark.get('artifact_type') !== 'ark') throw Object.assign(new Error('Ark not found'), { status: 404 });
+
+  const templateId = ark.get('template_id') || ark.get('context')?.template_id;
+  const contract = templateId ? await TemplateResolver.resolve(templateId) : null;
+  const entryRelation = contract?.entry_relation || 'contains';
+
+  // The Ark, its members and their children: what ark.get shows and
+  // ark.set_member_visibility reaches.
+  const { data: memberRels } = await Artifact.db.from('artifact_relations').select('target_artifact_id')
+    .eq('source_artifact_id', ark_id).eq('relation_type', entryRelation);
+  const memberIds = [...new Set((memberRels || []).map(r => r.target_artifact_id))];
+  let childIds = [];
+  if (memberIds.length) {
+    const { data: childRels } = await Artifact.db.from('artifact_relations').select('target_artifact_id')
+      .in('source_artifact_id', memberIds).eq('relation_type', 'contains');
+    childIds = (childRels || []).map(r => r.target_artifact_id);
+  }
+  const candidateIds = [...new Set([...memberIds, ...childIds])].filter(id => id !== ark_id);
+
+  const omitted = { artifacts: 0, relations: 0, references: 0, data_urls: 0 };
+  let rows = [ark.data];
+  if (candidateIds.length) {
+    const { data } = await Artifact.db.from('artifacts').select('*').in('id', candidateIds);
+    for (const row of data || []) {
+      const keep = Artifact._isVisibleArtifact(row) && Artifact.canSee(row, ctx)
+        && !(ctx.store_id && row.store_id !== ctx.store_id) && !EXCLUDED_TYPES.has(row.artifact_type);
+      if (keep) rows.push(row); else omitted.artifacts++;
+    }
+    omitted.artifacts += candidateIds.length - (data || []).length;
+  }
+  const ids = rows.map(r => r.id);
+  const inBundle = new Set(ids);
+  // Templates are named by id in template_id and template_provenance; they
+  // describe the Ark's shape, not anyone's content.
+  const allowed = new Set([...ids, ...rows.map(r => r.template_id).filter(Boolean)].map(s => String(s).toLowerCase()));
+  const refs = { n: 0 };
+
+  const artifacts = rows.map(r => {
+    const a = {
+      id: r.id, artifact_type: r.artifact_type, title: r.title ?? null, slug: r.slug ?? null,
+      summary: r.summary ?? null, body: r.body ?? null, status: r.status ?? null,
+      metadata: scrub(r.metadata || {}, allowed, refs), context: scrub(r.context || {}, allowed, refs),
+      tag_keys: r.tag_keys || [], template_id: r.template_id ?? null, domain_id: r.domain_id ?? null,
+      created_at: r.created_at ?? null, updated_at: r.updated_at ?? null, published_at: r.published_at ?? null,
+    };
+    a.content_hash = contentHash(a);
+    return a;
+  }).sort(byKey('id'));
+
+  const { data: relRows } = await Artifact.db.from('artifact_relations').select('*').in('source_artifact_id', ids);
+  const relations = [];
+  for (const r of relRows || []) {
+    if (!inBundle.has(r.target_artifact_id) || DROPPED_RELATIONS.has(r.relation_type)) { omitted.relations++; continue; }
+    relations.push({
+      source: r.source_artifact_id, target: r.target_artifact_id, relation_type: r.relation_type,
+      order_index: r.order_index ?? null, metadata: scrub(r.metadata || {}, allowed, refs),
+    });
+  }
+  relations.sort(byKey('source', 'relation_type', 'order_index', 'target'));
+
+  const { data: eventRows } = await Artifact.db.from('artifact_events').select('*').in('artifact_id', ids);
+  const actors = new Map();
+  const actorLabel = id => {
+    if (id == null) return null;
+    if (!actors.has(String(id))) actors.set(String(id), `actor-${actors.size + 1}`);
+    return actors.get(String(id));
+  };
+  const history = (eventRows || [])
+    .filter(e => !OTHERS_EVENTS.has(e.event_type))
+    .sort(byKey('created_at', 'id'))
+    .map(e => {
+      let related = e.related_artifact_id || null;
+      if (related && !inBundle.has(related)) { related = null; refs.n++; }
+      return {
+        artifact_id: e.artifact_id, event_type: e.event_type, event_name: e.event_name ?? null,
+        payload: scrub(e.payload || {}, allowed, refs), related_artifact_id: related,
+        actor: actorLabel(e.actor_id), created_at: e.created_at ?? null,
+      };
+    });
+
+  const ledgerRows = new Map();
+  // The keys ark and artifact actions name their subject by.
+  for (const key of ['ark_id', 'artifact_id', 'source_id']) {
+    let q = Artifact.db.from('artifact_ledger').select('id, action, status, opened_at, closed_at')
+      .in(`canonical_payload->>${key}`, ids);
+    if (ctx.store_id) q = q.eq('store_id', ctx.store_id);
+    const { data } = await q;
+    for (const l of data || []) {
+      const [domain, verb] = String(l.action || '').split('.');
+      if ((domain === 'ark' || domain === 'artifact') && WRITE_VERBS.has(verb)) ledgerRows.set(l.id, l);
+    }
+  }
+  const ledger = [...ledgerRows.values()]
+    .map(l => ({ id: l.id, action: l.action, status: l.status ?? null, opened_at: l.opened_at ?? null, closed_at: l.closed_at ?? null }))
+    .sort(byKey('opened_at', 'id'));
+
+  const { data: mediaRows } = await Artifact.db.from('artifact_media').select('*').in('artifact_id', ids);
+  const media = (mediaRows || [])
+    .filter(m => (m.status || 'active') === 'active')
+    .map(m => {
+      const out = { artifact_id: m.artifact_id };
+      for (const f of MEDIA_FIELDS) out[f] = f === 'metadata' ? scrub(m.metadata || {}, allowed, refs) : (m[f] ?? null);
+      if (m.data_url && m.data_url.length <= DATA_URL_CAP) out.data_url = m.data_url;
+      else if (m.data_url) { out.data_url_omitted = true; omitted.data_urls++; }
+      return out;
+    })
+    .sort(byKey('artifact_id', 'sort_order', 'content_hash', 'url'));
+
+  omitted.references = refs.n;
+  const bundle = {
+    format: FORMAT,
+    source: { ark_id, ark_version: ARK_VERSION, exported_at: new Date().toISOString() },
+    artifacts, relations, history, ledger, media, omitted,
+  };
+  bundle.bundle_hash = bundleHash(bundle);
+
+  packet.log.push(`ark.export → ${ark_id}: ${artifacts.length} artifacts, ${relations.length} relations, ${history.length} events (${bundle.bundle_hash.slice(0, 19)})`);
+  return { data: { bundle } };
+}
+
+// ── ark.import ─────────────────────────────────────────────────────────────
+
+// Every check runs before anything is written.
+function validate(bundle) {
+  if (!bundle || typeof bundle !== 'object') throw fail('bundle is required', 400, 'BUNDLE_REQUIRED');
+  if (bundle.format !== FORMAT) throw fail(`Not an ${FORMAT} bundle`);
+  for (const k of ['artifacts', 'relations', 'history', 'ledger', 'media']) {
+    if (!Array.isArray(bundle[k])) throw fail(`bundle.${k} must be an array`);
+  }
+  if (bundleHash(bundle) !== bundle.bundle_hash) throw fail('The bundle hash does not match its content');
+
+  const ids = new Set();
+  for (const a of bundle.artifacts) {
+    if (!a || typeof a.id !== 'string' || ids.has(a.id)) throw fail('Every artifact needs a unique id');
+    ids.add(a.id);
+    if (contentHash(a) !== a.content_hash) throw fail(`Artifact ${a.id}: content hash does not match`);
+    if (EXCLUDED_TYPES.has(a.artifact_type)) throw fail(`Artifact ${a.id}: type "${a.artifact_type}" can't be imported`);
+  }
+  const root = bundle.artifacts.find(a => a.id === bundle.source?.ark_id);
+  if (!root || root.artifact_type !== 'ark') throw fail("The bundle's Ark is missing");
+  for (const r of bundle.relations) {
+    if (!ids.has(r.source) || !ids.has(r.target)) throw fail('A relation points outside the bundle');
+    if (DROPPED_RELATIONS.has(r.relation_type)) throw fail(`Relation "${r.relation_type}" can't be imported`);
+  }
+  for (const e of bundle.history) if (!ids.has(e.artifact_id)) throw fail('An event belongs to no artifact in the bundle');
+  for (const m of bundle.media) if (!ids.has(m.artifact_id)) throw fail('Media belongs to no artifact in the bundle');
+  return root;
+}
+
+// Private, and none of the instance-level roles an Ark can hold.
+function importedContext(context) {
+  const { display: _d, is_ephemera: _e, is_archive: _a, ...rest } = context || {};
+  return { ...rest, visibility: 'private' };
+}
+
+async function _deleteImported(newIds) {
+  if (!newIds.length) return;
+  const db = Artifact.db;
+  await db.from('artifact_events').delete().in('artifact_id', newIds);
+  await db.from('artifact_media').delete().in('artifact_id', newIds);
+  await db.from('artifact_relations').delete().in('source_artifact_id', newIds);
+  await db.from('artifacts').delete().in('id', newIds);
+}
+
+async function importArk(ctx, payload, packet) {
+  const { bundle } = payload;
+  const root = validate(bundle);
+  const hash = bundle.bundle_hash;
+
+  // The same bundle twice is one import.
+  let q = Artifact.db.from('artifacts').select('id, context, owner_id, created_by')
+    .eq('artifact_type', 'ark').eq('inactive', false)
+    .eq('metadata->provenance->import->>bundle_hash', hash);
+  if (ctx.store_id) q = q.eq('store_id', ctx.store_id);
+  const { data: existing } = await q;
+  const prior = (existing || []).find(r => Artifact.canSee(r, ctx));
+  if (prior) {
+    packet.log.push(`ark.import → ${hash.slice(0, 19)} already imported as ${prior.id}`);
+    return { data: { ark_id: prior.id, already_imported: true } };
+  }
+
+  const notes = [];
+  const templates = new Map();
+  for (const tid of new Set(bundle.artifacts.map(a => a.template_id).filter(Boolean))) {
+    templates.set(tid, !!(await TemplateResolver.resolve(tid)));
+    if (!templates.get(tid)) notes.push(`template ${tid} isn't on this instance; its artifacts were imported without it`);
+  }
+
+  const importedAt = new Date().toISOString();
+  const idMap = new Map();
+  const ordered = [root, ...bundle.artifacts.filter(a => a !== root)];
+  const historyOf = new Map();
+  for (const e of bundle.history) {
+    if (!historyOf.has(e.artifact_id)) historyOf.set(e.artifact_id, []);
+    historyOf.get(e.artifact_id).push(e);
+  }
+
+  try {
+    for (const a of ordered) {
+      const template_id = a.template_id && templates.get(a.template_id) ? a.template_id : null;
+      const source = { bundle_hash: hash, source_ark_id: root.id, source_artifact_id: a.id, source_content_hash: a.content_hash, imported_at: importedAt };
+      const metadata = { ...(a.metadata || {}), provenance: { ...(a.metadata?.provenance || {}), import: source } };
+      const slug = a.artifact_type === 'ark' ? await resolveSlug(ctx.store_id, toSlug(a.title || 'ark') || 'ark') : a.slug;
+      const art = new Artifact({
+        artifact_type: a.artifact_type, title: a.title, slug, summary: a.summary, body: a.body,
+        status: a.status || 'draft', tag_keys: a.tag_keys || [], domain_id: a.domain_id, template_id,
+        published_at: a.published_at, metadata, context: importedContext(a.context),
+      }, { context: ctx });
+      await art.save();
+      idMap.set(a.id, art.id);
+    }
+
+    for (const r of bundle.relations) {
+      await new ArtifactRelation({
+        source_artifact_id: idMap.get(r.source), target_artifact_id: idMap.get(r.target),
+        relation_type: r.relation_type, order_index: r.order_index, metadata: r.metadata || {},
+      }, { context: ctx }).save();
+    }
+
+    for (const m of bundle.media) {
+      const row = { artifact_id: idMap.get(m.artifact_id) };
+      for (const f of MEDIA_FIELDS) if (m[f] !== undefined) row[f] = m[f];
+      if (typeof m.data_url === 'string') row.data_url = m.data_url;
+      await new ArtifactMedia(row, { context: ctx }).save();
+    }
+
+    // History is kept, never replayed: one record per artifact of what
+    // happened to it before it came here.
+    for (const a of ordered) {
+      await _recordEvent(ctx, {
+        artifact_id: idMap.get(a.id),
+        event_type: 'artifact.imported',
+        event_name: 'Artifact imported',
+        payload: {
+          bundle_hash: hash, source_ark_id: root.id, source_artifact_id: a.id, source_content_hash: a.content_hash,
+          history: historyOf.get(a.id) || [],
+          ...(a === root ? { ledger: bundle.ledger, omitted: bundle.omitted || {} } : {}),
+        },
+      });
+    }
+  } catch (err) {
+    await _deleteImported([...idMap.values()]).catch(() => {});
+    throw err;
+  }
+
+  const ark_id = idMap.get(root.id);
+  packet._objects['ark'] = { id: ark_id };
+  packet.log.push(`ark.import → ${ark_id}: ${idMap.size} artifacts from ${hash.slice(0, 19)}`);
+  return {
+    data: {
+      ark_id,
+      imported: { artifacts: idMap.size, relations: bundle.relations.length, media: bundle.media.length, events: bundle.history.length },
+      notes,
+    },
+  };
+}
+
+module.exports = { export: exportArk, import: importArk };
+module.exports._internals = { canonical, contentHash, bundleHash, FORMAT };

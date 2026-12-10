@@ -980,4 +980,4 @@ async function setMemberVisibility(ctx, payload, packet) {
   return { data: { visibility, changed, skipped } };
 }
 
-module.exports = { create, list, get, graph, update, archive, addArtifact, removeArtifact, moveArtifact, reorderArtifacts, setMemberVisibility };
+module.exports = { create, list, get, graph, update, archive, addArtifact, removeArtifact, moveArtifact, reorderArtifacts, setMemberVisibility, resolveSlug };

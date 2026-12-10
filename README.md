@@ -123,6 +123,8 @@ ark pipeline [slug] --path <dir>             # run a pipeline (prompts if omitte
 ark cache <pipeline_slug> <bucket>           # materialize a cache bucket for review
 ark publish <pipeline_slug> <bucket> [--dry-run]   # cache bucket → local Ark → Supabase
 ark fork <name> <new-name>                   # copy a local instance, version bumped
+ark export <ark_id> > ark.bundle.json       # one Ark + history + ledger summary (ark-bundle/1)
+ark import <bundle.json>                     # a private copy with new ids; same bundle twice is one import
 
 ark seed-projects                            # project-base + developer template (idempotent, upgrades)
 ark serve [--port n] [--read-only]           # Mission Control on 127.0.0.1 — token-gated
@@ -154,6 +156,30 @@ Each local vessel is a self-contained folder under `arks/<name>/` — its own
 `ark.sqlite`, `cache/`, and `ark.yaml` manifest (only the manifest is
 tracked). `--ark <name>` selects one (default: `default`, auto-created);
 `--db <path>` overrides it outright.
+
+### Moving an Ark between instances
+
+`ark export <ark_id>` writes one Ark as an `ark-bundle/1` JSON file. It works
+from any instance, Supabase included. The bundle contains the Ark, its members
+and their children, the relations among them, each artifact's change log
+(`artifact_events`, with actors replaced by `actor-1`, `actor-2`…), media
+(an inline `data_url` up to 1 MB, a reference above that), and a summary of
+the ledger: id, action, status and times only, for writes. It leaves out
+anything the exporter can't see, other people's likes, identity and template
+types, and relations that grant something (`caretaker`, `steward`). Ids of
+anything outside the bundle are replaced with `[outside]` and counted in
+`omitted`. Only the Ark's owner, or an admin, can export it.
+
+`ark import <file>` checks every artifact's hash and the `bundle_hash` before
+writing, and writes nothing if any check fails. The copy gets new ids, is
+private and owned by the importer, grants no capabilities, and records where
+each artifact came from in `metadata.provenance.import`. The history travels
+as one `artifact.imported` event per artifact and is never replayed. Importing
+the same bundle again returns the earlier copy. The ledger entry for an import
+keeps only the bundle's hash, not its content.
+
+Earlier versions of an artifact can only be partly rebuilt from the change
+log, because `artifact.created` doesn't record the original body.
 
 ### Identity
 
