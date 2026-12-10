@@ -298,3 +298,28 @@ test('ark.import: history must have the expected shape and size; extra fields ar
   assert.ok(carried.length > 0);
   assert.ok(carried.every(e => !('secret' in e)), 'only the event fields are stored');
 });
+
+test("ark.import: a custom entry relation keeps the Ark's members; counts are what was made", async () => {
+  assert.equal(bundle.entry_relation, 'contains');
+  const b = copy(bundle);
+  b.entry_relation = 'holds';
+  b.relations.forEach(r => { if (r.source === b.source.ark_id && r.relation_type === 'contains') r.relation_type = 'holds'; });
+  b.relations.push({ source: b.artifacts.find(a => a.title === 'First').id, target: b.artifacts.find(a => a.title === 'Second').id, relation_type: 'custom_link', order_index: null, metadata: {} });
+  const root = b.artifacts.find(a => a.id === b.source.ark_id);
+  root.title = 'Gallery held';
+  root.content_hash = B.contentHash(root);
+  const r = (await run('ark.import', { bundle: rehash(b) })).data;
+  const got = (await run('ark.get', { ark_id: r.ark_id })).data;
+  assert.deepEqual(got.artifacts.map(a => a.title), ['First', 'Second'], 'members joined through this Ark\'s own entry relation');
+  assert.equal(r.imported.relations, b.relations.length - 1, 'the dropped custom_link is not counted as imported');
+  assert.ok(r.notes.some(n => /1 relations/.test(n)));
+
+  const old = copy(bundle);
+  delete old.entry_relation;
+  old.artifacts.find(a => a.id === old.source.ark_id).title = 'Gallery old';
+  old.artifacts.forEach(a => { a.content_hash = B.contentHash(a); });
+  const o = (await run('ark.import', { bundle: rehash(old) })).data;
+  assert.equal((await run('ark.get', { ark_id: o.ark_id })).data.artifacts.length, 2, 'a bundle from before entry_relation reads as contains');
+
+  await assert.rejects(run('ark.import', { bundle: rehash({ ...copy(bundle), entry_relation: 'steward' }) }), { status: 422 });
+});

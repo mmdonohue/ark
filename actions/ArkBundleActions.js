@@ -135,7 +135,7 @@ function contentHash(a) {
 // same state hashes the same whenever, and by whichever ARK, it's exported.
 function bundleHash(b) {
   return sha256(canonical({
-    format: b.format, ark_id: b.source?.ark_id, scope: b.scope,
+    format: b.format, ark_id: b.source?.ark_id, scope: b.scope, entry_relation: b.entry_relation,
     artifacts: b.artifacts, relations: b.relations, history: b.history,
     ledger: b.ledger, media: b.media, omitted: b.omitted,
   }));
@@ -302,6 +302,9 @@ async function exportArk(ctx, payload, packet) {
   const bundle = {
     format: FORMAT,
     scope: public_only ? 'public' : 'owner',
+    // How the Ark links its members, so an import keeps them members even
+    // where the Ark's template (and so its entry relation) isn't available.
+    entry_relation: entryRelation,
     source: { ark_id, ark_version: ARK_VERSION, exported_at: new Date().toISOString() },
     artifacts, relations, history, ledger, media, omitted,
   };
@@ -334,6 +337,9 @@ function validate(bundle) {
   for (const r of bundle.relations) {
     if (!ids.has(r.source) || !ids.has(r.target)) throw fail('A relation points outside the bundle');
     if (DROPPED_RELATIONS.has(r.relation_type)) throw fail(`Relation "${r.relation_type}" can't be imported`);
+  }
+  if (bundle.entry_relation != null && (typeof bundle.entry_relation !== 'string' || !/^[a-z_]{1,64}$/.test(bundle.entry_relation) || DROPPED_RELATIONS.has(bundle.entry_relation))) {
+    throw fail('The bundle\'s entry_relation is not a relation type');
   }
   for (const e of bundle.history) if (!e || !ids.has(e.artifact_id)) throw fail('An event belongs to no artifact in the bundle');
   checkHistory(bundle, ids);
@@ -431,6 +437,7 @@ async function importArk(ctx, payload, packet) {
 
   const importedAt = new Date().toISOString();
   const dropped = { media_urls: 0, data_urls: 0, context_keys: 0, relations: 0 };
+  let relationsMade = 0;
   const idMap = new Map();
   const ordered = [root, ...bundle.artifacts.filter(a => a !== root)];
   const historyOf = new Map();
@@ -454,15 +461,23 @@ async function importArk(ctx, payload, packet) {
       idMap.set(a.id, art.id);
     }
 
+    // The Ark's members join it through the entry relation it will have here:
+    // its template's, when the template is on this instance, else contains.
+    const sourceEntry = bundle.entry_relation || 'contains';
+    const rootTemplate = root.template_id && templates.get(root.template_id) ? await TemplateResolver.resolve(root.template_id) : null;
+    const targetEntry = rootTemplate?.entry_relation || 'contains';
     for (const r of bundle.relations) {
-      if (!IMPORT_RELATIONS.has(r.relation_type)) { dropped.relations++; continue; }
+      const isEntry = r.source === root.id && r.relation_type === sourceEntry;
+      const type = isEntry ? targetEntry : r.relation_type;
+      if (!isEntry && !IMPORT_RELATIONS.has(type)) { dropped.relations++; continue; }
       await new ArtifactRelation({
         source_artifact_id: idMap.get(r.source), target_artifact_id: idMap.get(r.target),
-        relation_type: r.relation_type, order_index: Number.isInteger(r.order_index) ? r.order_index : null,
+        relation_type: type, order_index: Number.isInteger(r.order_index) ? r.order_index : null,
         // Relation metadata is read for grants (a steward's capabilities); keep
         // only where a published copy went, as text.
         metadata: typeof r.metadata?.destination === 'string' ? { destination: r.metadata.destination.slice(0, 200) } : {},
       }, { context: ctx }).save();
+      relationsMade++;
     }
 
     for (const m of bundle.media) {
@@ -497,7 +512,7 @@ async function importArk(ctx, payload, packet) {
   return {
     data: {
       ark_id,
-      imported: { artifacts: idMap.size, relations: bundle.relations.length, media: bundle.media.length, events: bundle.history.length },
+      imported: { artifacts: idMap.size, relations: relationsMade, media: bundle.media.length, events: bundle.history.length },
       notes,
     },
   };

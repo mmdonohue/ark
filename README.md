@@ -193,7 +193,10 @@ wasn't damaged; anyone can recompute them, so they say nothing about where it
 came from. So an import also keeps only what's safe: `https` media URLs,
 raster `data:image/*` URLs, SVG only after the same sanitizer uploads use, the
 `is_arc` context key (a boolean, on an Ark), and a fixed list of relation
-types. Anything else is dropped and counted in the import's notes. Metadata
+types. The bundle records how the Ark links its members (`entry_relation`), and
+those links come in as the entry relation the imported Ark has here (its
+template's when that template exists, otherwise `contains`), so members stay
+members whatever the type was called. Anything else is dropped and counted in the import's notes. Metadata
 keys ARK reads as authority (`provenance`, `template_provenance`,
 `source_hash`, `rank`, `seravanna_user_id`, `capabilities`, `in_catalog`,
 `price`, `availability`, `fulfillment`) are kept as evidence under
