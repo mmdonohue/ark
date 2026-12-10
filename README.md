@@ -134,8 +134,8 @@ every view is a `dispatch()` through the same actions the CLI uses. The only
 writes it exposes are the task lifecycle (`task.propose|revise|approve|complete`),
 running an approved task (`harness.run` / `harness.cancel`), a project's
 repositories (`repository.add|update|remove`), the event lifecycle
-(`event.create|update|pause|resume|cancel`) and `system.cycle` (the Upcoming
-panel's "Run cycle"), all rank 100 — the vessel owner; `--read-only` turns
+(`event.create|update|pause|resume|cancel`), `system.cycle` (the Upcoming
+panel's "Run cycle") and applying a library proposal (`library.apply`), all rank 100 — the vessel owner; `--read-only` turns
 those off. A task's scope (repositories, capabilities, driver order) is what
 its approval covers: editing it in Mission Control is a `task.revise`, which
 sends the task back to proposed. Tasks can inherit their project's
@@ -154,6 +154,34 @@ Each local vessel is a self-contained folder under `arks/<name>/` — its own
 `ark.sqlite`, `cache/`, and `ark.yaml` manifest (only the manifest is
 tracked). `--ark <name>` selects one (default: `default`, auto-created);
 `--db <path>` overrides it outright.
+
+### Turning a folder into a library
+
+`library.propose {root, profile?, rules?}` reads a local folder and proposes a
+library: items made of files that belong together (a few photos and the note
+about them), grouped into sub-Arks. Before anything is read, files are
+routed by `rules`: `exclude` leaves them out, `archive` sends them to the
+Archive Ark unread, and `include` (default everything) limits the rest.
+Secrets and tool folders (`.env`, keys, `.git`, `node_modules`, `.ssh`) are
+always left out, links are never followed, and ARK bundles and unsupported
+files are listed but not read.
+
+What's left goes to the Library Agent: one governed call through the `llm`
+service, shaped by a profile in `agents/library/` (vocabulary, prompt, model,
+limits). The agent only names files; paths and fingerprints come from the
+inventory. Files it can't place, or files it puts under a category the profile
+doesn't list, go to Ephemera, and an item below the profile's
+`min_confidence` is marked for review. Files an earlier import already holds
+aren't sent again. The proposal is a `library_proposal` artifact with a hash,
+and it waits in `approval.queue`. Only library actions can change it.
+
+`library.apply {proposal_id, proposal_hash}` is the one approval. It checks
+the hash and that the folder hasn't changed since (excluded files don't
+count), then creates the library Ark, its sub-Arks and items, Ephemera and
+Archive members, all private, with the files left where they are
+(`local_source` media). If a write fails, what it created is removed and the
+same approval can be retried. Running it again on an unchanged folder reuses
+everything. Both actions are owner only, and publishing is separate.
 
 ### Identity
 
