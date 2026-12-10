@@ -293,3 +293,36 @@ test('library.propose: a note that looks like it holds a credential is sent by n
   }
   assert.deepEqual(p.proposal.withheld_excerpts.sort(), ['passwords.md', 'server.md', 'wifi.txt']);
 });
+
+test('rules.folders: only those subfolders are walked, hashed or shown to the agent', async () => {
+  const root = freshFolder('Scoped', {
+    'jackets/red.jpg': 'scoped red', 'jackets/red.md': 'Scoped red.',
+    'camping/2024/tent.jpg': 'scoped tent', 'camping/2023/old.jpg': 'scoped old',
+    'taxes/2024.md': 'not this', 'loose.jpg': 'nor this',
+  });
+  const p = (await run('library.propose', { root, rules: { folders: ['jackets', 'camping/2024'] } })).data;
+  assert.deepEqual(calls[calls.length - 1].map(f => f.path).sort(), ['camping/2024/tent.jpg', 'jackets/red.jpg', 'jackets/red.md']);
+  assert.deepEqual(p.proposal.files.map(f => f.path).sort(), ['camping/2024/tent.jpg', 'jackets/red.jpg', 'jackets/red.md']);
+  assert.ok(!JSON.stringify(p.proposal).includes('taxes'), 'outside the scope is not even listed');
+
+  await assert.rejects(run('library.propose', { root, rules: { folders: ['boots'] } }), { status: 400, code: 'FOLDER_NOT_FOUND' });
+  await assert.rejects(run('library.propose', { root, rules: { folders: ['../Gear'] } }), { status: 400, code: 'INVALID_RULES' });
+  fs.symlinkSync(path.join(root, 'jackets'), path.join(root, 'jackets-link'));
+  await assert.rejects(run('library.propose', { root, rules: { folders: ['jackets-link'] } }), { status: 400, code: 'FOLDER_NOT_FOUND' }, 'a linked folder is not followed');
+});
+
+test('rules.modified: files outside the dates are listed as excluded and never read', async () => {
+  const root = freshFolder('Dated', { 'new.jpg': 'dated new', 'old.jpg': 'dated old', 'old.md': 'Old note.' });
+  const at = s => new Date(s);
+  fs.utimesSync(path.join(root, 'old.jpg'), at('2022-06-01'), at('2022-06-01'));
+  fs.utimesSync(path.join(root, 'old.md'), at('2022-06-01'), at('2022-06-01'));
+  fs.utimesSync(path.join(root, 'new.jpg'), at('2025-03-01'), at('2025-03-01'));
+
+  const p = (await run('library.propose', { root, rules: { modified: { after: '2024-01-01' } } })).data;
+  assert.deepEqual(calls[calls.length - 1].map(f => f.path), ['new.jpg']);
+  assert.deepEqual(p.proposal.excluded.filter(e => e.reason === 'outside dates').map(e => e.path).sort(), ['old.jpg', 'old.md']);
+
+  const q = (await run('library.propose', { root, rules: { modified: { before: '2024-01-01' } } })).data;
+  assert.deepEqual(q.proposal.files.map(f => f.path).sort(), ['old.jpg', 'old.md']);
+  await assert.rejects(run('library.propose', { root, rules: { modified: { after: 'last tuesday' } } }), { status: 400, code: 'INVALID_RULES' });
+});

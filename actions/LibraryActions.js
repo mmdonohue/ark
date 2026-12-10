@@ -91,17 +91,45 @@ function loadProfile(slug = 'general') {
   };
 }
 
-// include / exclude / archive, nothing else.
+const RULE_KEYS = ['include', 'exclude', 'archive', 'folders', 'modified'];
+
+// Every rule only narrows: which subfolders, which files, which dates.
 function normalizeRules(rules = {}) {
   if (!rules || typeof rules !== 'object' || Array.isArray(rules)) throw fail(400, 'INVALID_RULES', 'rules must be an object');
-  const unknown = Object.keys(rules).filter(k => !['include', 'exclude', 'archive'].includes(k));
-  if (unknown.length) throw fail(400, 'INVALID_RULES', `Unknown rule "${unknown[0]}" (allowed: include, exclude, archive)`);
+  const unknown = Object.keys(rules).filter(k => !RULE_KEYS.includes(k));
+  if (unknown.length) throw fail(400, 'INVALID_RULES', `Unknown rule "${unknown[0]}" (allowed: ${RULE_KEYS.join(', ')})`);
   const out = {};
   for (const k of ['include', 'exclude', 'archive']) {
     const v = rules[k] ?? (k === 'include' ? ['**/*'] : []);
     if (!Array.isArray(v)) throw fail(400, 'INVALID_RULES', `rules.${k} must be a list of paths`);
     glob.compile(v);
     out[k] = [...v];
+  }
+  if (rules.folders != null) {
+    if (!Array.isArray(rules.folders) || !rules.folders.length) throw fail(400, 'INVALID_RULES', 'rules.folders must be a non-empty list of subfolders');
+    out.folders = [...new Set(rules.folders.map(f => {
+      const clean = typeof f === 'string' ? f.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '') : '';
+      if (!clean || clean.startsWith('/') || clean.split('/').some(s => s === '..' || s === '.' || s === '') || /[*?]/.test(clean)) {
+        throw fail(400, 'INVALID_RULES', `rules.folders: "${f}" must be a plain subfolder of the workspace`);
+      }
+      return clean;
+    }))].sort();
+  }
+  if (rules.modified != null) {
+    const m = rules.modified;
+    if (typeof m !== 'object' || Array.isArray(m) || Object.keys(m).some(k => k !== 'after' && k !== 'before') || (m.after == null && m.before == null)) {
+      throw fail(400, 'INVALID_RULES', 'rules.modified takes after and/or before');
+    }
+    out.modified = {};
+    for (const k of ['after', 'before']) {
+      if (m[k] == null) continue;
+      const t = Date.parse(m[k]);
+      if (Number.isNaN(t)) throw fail(400, 'INVALID_RULES', `rules.modified.${k}: "${m[k]}" is not a date`);
+      out.modified[k] = new Date(t).toISOString();
+    }
+    if (out.modified.after && out.modified.before && out.modified.after >= out.modified.before) {
+      throw fail(400, 'INVALID_RULES', 'rules.modified.after must be before rules.modified.before');
+    }
   }
   return out;
 }
@@ -145,6 +173,21 @@ async function inventory(root, rules) {
   const excluded = [];
   let seen = 0;
 
+  // folders: the walk only enters these (and the folders leading to them).
+  // Nothing outside is listed, hashed or read.
+  const folders = rules.folders || null;
+  if (folders) {
+    for (const f of folders) {
+      let st;
+      try { st = fs.lstatSync(path.join(root, f)); } catch { st = null; }
+      if (!st || !st.isDirectory()) throw fail(400, 'FOLDER_NOT_FOUND', `rules.folders: no subfolder "${f}" in the workspace`);
+    }
+  }
+  const leadsTo = dir => !folders || folders.some(f => dir === f || dir.startsWith(`${f}/`) || f.startsWith(`${dir}/`));
+  const inside = rel => !folders || folders.some(f => rel.startsWith(`${f}/`));
+  const after = rules.modified?.after ? Date.parse(rules.modified.after) : null;
+  const before = rules.modified?.before ? Date.parse(rules.modified.before) : null;
+
   const walk = dir => {
     const entries = fs.readdirSync(path.join(root, dir), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
     for (const e of entries) {
@@ -152,13 +195,18 @@ async function inventory(root, rules) {
       const rel = dir ? `${dir}/${e.name}` : e.name;
       if (e.isSymbolicLink()) { excluded.push({ path: rel, reason: 'link' }); continue; }
       if (e.isDirectory()) {
+        if (!leadsTo(rel)) continue;
         if (glob.matchAny(prune, rel)) { excluded.push({ path: `${rel}/`, reason: 'excluded' }); continue; }
         walk(rel);
         continue;
       }
-      if (!e.isFile()) continue;
+      if (!e.isFile() || !inside(rel)) continue;
       if (glob.matchAny(exclude, rel)) { excluded.push({ path: rel, reason: 'excluded' }); continue; }
       if (!glob.matchAny(include, rel)) { excluded.push({ path: rel, reason: 'not included' }); continue; }
+      if (after != null || before != null) {
+        const mtime = fs.statSync(path.join(root, rel)).mtimeMs;
+        if ((after != null && mtime < after) || (before != null && mtime >= before)) { excluded.push({ path: rel, reason: 'outside dates' }); continue; }
+      }
       files.push({ path: rel });
     }
   };

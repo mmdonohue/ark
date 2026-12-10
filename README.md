@@ -160,8 +160,13 @@ tracked). `--ark <name>` selects one (default: `default`, auto-created);
 `library.propose {root, profile?, rules?}` reads a local folder and proposes a
 library: items made of files that belong together (a few photos and the note
 about them), grouped into sub-Arks. Before anything is read, files are
-routed by `rules`: `exclude` leaves them out, `archive` sends them to the
-Archive Ark unread, and `include` (default everything) limits the rest.
+routed by `rules`, each of which only narrows. `folders` names the subfolders
+to import; the walk never enters anything else, so files outside them aren't
+listed, hashed or read. `modified: {after, before}` keeps files whose
+modification time falls in that range (`after` inclusive, `before`
+exclusive); the others are listed as excluded. `exclude` leaves files out,
+`archive` sends them to the Archive Ark unread, and `include` (default
+everything) limits the rest.
 Secrets and tool folders (`.env`, keys, `.git`, `node_modules`, `.ssh`) are
 always left out, links are never followed, and ARK bundles and unsupported
 files are listed but not read.
