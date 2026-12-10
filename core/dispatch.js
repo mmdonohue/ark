@@ -14,6 +14,7 @@ const PCER             = require('./PCER');
 const TemplateResolver = require('./TemplateResolver');
 const ArkActions       = require('../actions/ArkActions');
 const ArtifactActions  = require('../actions/ArtifactActions');
+const LibraryActions   = require('../actions/LibraryActions');
 const WorkflowActions  = require('../actions/WorkflowActions');
 const WorkflowDefinitionActions = require('../actions/WorkflowDefinitionActions');
 const WorkflowRunActions = require('../actions/WorkflowRunActions');
@@ -71,6 +72,8 @@ const ACTION_REGISTRY = {
   'ark.move_artifact':     { capability: 'artifact.write',   handler: ArkActions.moveArtifact },
   'ark.reorder_artifacts': { capability: 'artifact.write',   handler: ArkActions.reorderArtifacts },
   'ark.set_member_visibility': { capability: 'artifact.write', handler: ArkActions.setMemberVisibility },
+  'library.propose':       { capability: 'library.propose',  handler: LibraryActions.propose },
+  'library.apply':         { capability: 'library.apply',    handler: LibraryActions.apply },
 
   'artifact.create':       { capability: 'artifact.write',   handler: ArtifactActions.create },
   'artifact.get':          { capability: 'artifact.read',    handler: ArtifactActions.get },

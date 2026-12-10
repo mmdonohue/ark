@@ -1,0 +1,236 @@
+'use strict';
+
+// library.propose / library.apply against a synthetic folder and a scripted
+// Library Agent: what the agent may see, what the proposal holds, what one
+// approval creates, and that running it again adds nothing.
+
+const { test, before } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { bootstrap, _reset, getManifest } = require('../core/bootstrap');
+const { dispatch } = require('../core/dispatch');
+const { _internals: L } = require('../actions/LibraryActions');
+
+const TMP    = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-library-test-'));
+const ROOT   = path.join(TMP, 'Gear');
+const ADMIN  = { ark_actor_id: 'actor-admin', user_id: 1, store_id: 1, role: 'ADMIN', rank: 100, source: 'test' };
+const READER = { ark_actor_id: 'actor-reader', user_id: 2, store_id: 1, role: 'USER', rank: 10, source: 'test' };
+const run = (action, payload = {}, ctx = ADMIN) => dispatch({ action, payload }, ctx);
+const RULES = { exclude: ['**/private/**'], archive: ['archive/**'] };
+
+const write = (rel, content) => {
+  const abs = path.join(ROOT, rel);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, content);
+};
+
+// The scripted agent answers by path; calls records what it was shown.
+const calls = [];
+function agentReply(files) {
+  const ref = p => files.find(f => f.path === p)?.ref;
+  return {
+    sub_arks: [{ title: 'Track jackets' }, { title: 'Camping' }],
+    groups: [
+      { title: 'Red track jacket', category: 'clothing', sub_ark: 'Track jackets', confidence: 0.92,
+        files: ['jackets/red.jpg', 'jackets/red-back.jpg', 'jackets/red.md'].map(ref) },
+      { title: 'Blue track jacket', category: 'clothing', sub_ark: 'Track jackets', confidence: 0.55,
+        files: ['jackets/blue.jpg', 'jackets/blue.md'].map(ref) },
+      { title: 'Tent and stove', category: 'outdoors', sub_ark: 'Camping', confidence: 0.8,
+        files: ['camping/tent.jpg', 'camping/stove.jpg'].map(ref) },
+    ].map(g => ({ ...g, files: g.files.filter(Boolean) })).filter(g => g.files.length),
+    unplaced: [{ file: ref('weird.jpg'), reason: 'unclear subject' }].filter(u => u.file),
+  };
+}
+function scriptAgent() {
+  const llm = getManifest().get('llm');
+  Object.assign(llm, {
+    apiKey: 'k', pool: null,
+    _post: async body => {
+      const files = JSON.parse(body.messages[1].content.split('Files:\n')[1]);
+      calls.push(files);
+      const content = JSON.stringify(agentReply(files));
+      return { data: { model: 'fixture/agent', choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } } };
+    },
+  });
+  return llm;
+}
+
+before(async () => {
+  write('jackets/red.jpg', 'red front');
+  write('jackets/red-back.jpg', 'red back');
+  write('jackets/red.md', 'Red Adidas track jacket, size M.');
+  write('jackets/blue.jpg', 'blue front');
+  write('jackets/blue.md', 'Blue track jacket from a thrift store.');
+  write('camping/tent.jpg', 'tent');
+  write('camping/stove.jpg', 'stove');
+  write('weird.jpg', 'something');
+  write('mystery.bin', 'bytes');
+  write('archive/old/scan.tif', 'scan');
+  write('archive/notes.txt', 'old notes');
+  write('private/diary.md', 'not for the agent');
+  write('.env', 'SECRET=1');
+  write('node_modules/x/index.js', 'module.exports = 1');
+  write('shelf.ark.bundle.json', '{}');
+  fs.symlinkSync('/etc', path.join(ROOT, 'outside-link'));
+
+  _reset();
+  await bootstrap({ db: { driver: 'sqlite', path: path.join(TMP, 'library.sqlite') } });
+  scriptAgent();
+});
+
+let first;
+test('library.propose: Archive, exclusions, secrets and links never reach the agent', async () => {
+  first = (await run('library.propose', { root: ROOT, rules: RULES })).data;
+  assert.equal(calls.length, 1);
+  const sent = calls[0].map(f => f.path).sort();
+  assert.deepEqual(sent, ['camping/stove.jpg', 'camping/tent.jpg', 'jackets/blue.jpg', 'jackets/blue.md', 'jackets/red-back.jpg', 'jackets/red.jpg', 'jackets/red.md', 'weird.jpg']);
+  assert.equal(calls[0].find(f => f.path === 'jackets/red.md').excerpt, 'Red Adidas track jacket, size M.');
+
+  const p = first.proposal;
+  const pathOf = ref => p.files.find(f => f.ref === ref).path;
+  assert.deepEqual(p.archive.map(pathOf).sort(), ['archive/notes.txt', 'archive/old/scan.tif']);
+  assert.deepEqual(p.unsupported.map(pathOf), ['mystery.bin']);
+  assert.deepEqual(p.bundles.map(pathOf), ['shelf.ark.bundle.json']);
+  const excluded = p.excluded.map(e => `${e.path}:${e.reason}`).sort();
+  assert.deepEqual(excluded, ['.env:excluded', 'node_modules/:excluded', 'outside-link:link', 'private/:excluded']);
+});
+
+test('library.propose: items in sub-Arks, low confidence kept for review, the rest to Ephemera', () => {
+  const p = first.proposal;
+  assert.deepEqual(p.sub_arks.map(s => s.title), ['Track jackets', 'Camping']);
+  assert.deepEqual(p.items.map(i => [i.title, i.files.length, i.review]), [
+    ['Red track jacket', 3, false], ['Blue track jacket', 2, true], ['Tent and stove', 2, false],
+  ]);
+  assert.deepEqual(p.ephemera.map(e => p.files.find(f => f.ref === e.ref).path), ['weird.jpg']);
+  assert.match(first.proposal_hash, /^sha256:[0-9a-f]{64}$/);
+  assert.match(first.summary, /3 new items in 2 sub-Arks, 1 to review/);
+});
+
+test('library.propose: the proposal waits in approval.queue, settled by library.apply', async () => {
+  const { items } = (await run('approval.queue')).data;
+  const item = items.find(i => i.id === first.proposal_id);
+  assert.equal(item.kind, 'library');
+  assert.deepEqual(item.settle, ['library.apply']);
+});
+
+test('library.propose: an unknown profile or bad rules stop before the agent or any write', async () => {
+  const before = calls.length;
+  const count = async () => (await run('artifact.list', { artifact_type: 'library_proposal', limit: 100 })).data.artifacts.length;
+  const n = await count();
+  await assert.rejects(run('library.propose', { root: ROOT, profile: 'gear-library' }), { status: 404, code: 'PROFILE_NOT_FOUND' });
+  await assert.rejects(run('library.propose', { root: ROOT, rules: { exclude: ['../elsewhere/**'] } }), { status: 400, code: 'INVALID_RULES' });
+  await assert.rejects(run('library.propose', { root: ROOT, rules: { skip: [] } }), { status: 400, code: 'INVALID_RULES' });
+  await assert.rejects(run('library.propose', { root: 'relative/path' }), { status: 400, code: 'ROOT_REQUIRED' });
+  const llm = getManifest().get('llm');
+  const key = llm.apiKey;
+  llm.apiKey = null;
+  try {
+    await assert.rejects(run('library.propose', { root: ROOT, rules: RULES }), { code: 'LLM_NOT_CONFIGURED' });
+  } finally { llm.apiKey = key; }
+  assert.equal(calls.length, before);
+  assert.equal(await count(), n);
+});
+
+test('library.*: owner only', async () => {
+  await assert.rejects(run('library.propose', { root: ROOT }, READER), { status: 403, code: 'CAPABILITY_DENIED' });
+  await assert.rejects(run('library.apply', { proposal_id: first.proposal_id, proposal_hash: first.proposal_hash }, READER), { status: 403, code: 'CAPABILITY_DENIED' });
+});
+
+test('a proposal only changes through library actions', async () => {
+  await assert.rejects(run('artifact.update', { artifact_id: first.proposal_id, title: 'Edited' }), { status: 403, code: 'PROPOSAL_PROTECTED' });
+});
+
+test('library.apply: refuses another hash, and a folder that changed since', async () => {
+  await assert.rejects(run('library.apply', { proposal_id: first.proposal_id, proposal_hash: 'sha256:00' }), { status: 409, code: 'PROPOSAL_CHANGED' });
+  const file = path.join(ROOT, 'camping/tent.jpg');
+  fs.writeFileSync(file, 'a different tent');
+  try {
+    await assert.rejects(run('library.apply', { proposal_id: first.proposal_id, proposal_hash: first.proposal_hash }), { status: 409, code: 'WORKSPACE_CHANGED' });
+  } finally { fs.writeFileSync(file, 'tent'); }
+  // A new excluded file isn't a change to the library.
+  write('private/later.md', 'more');
+});
+
+let applied;
+test('library.apply: one approval creates the structure, private, files left in place', async () => {
+  applied = (await run('library.apply', { proposal_id: first.proposal_id, proposal_hash: first.proposal_hash })).data;
+  assert.equal(applied.reused, 0);
+
+  const lib = (await run('ark.get', { ark_id: applied.ark_id })).data;
+  assert.equal(lib.ark.title, 'Gear');
+  assert.equal(lib.ark.context.visibility, 'private');
+  assert.deepEqual(lib.artifacts.map(a => a.title), ['Track jackets', 'Camping']);
+  const jackets = (await run('ark.get', { ark_id: lib.artifacts[0].id })).data.artifacts;
+  assert.deepEqual(jackets.map(a => a.title), ['Red track jacket', 'Blue track jacket']);
+  const red = (await run('artifact.get', { artifact_id: jackets[0].id })).data;
+  assert.equal(red.artifact.artifact_type, 'note');
+  assert.equal(red.artifact.body, 'Red Adidas track jacket, size M.');
+  assert.equal(red.artifact.context.visibility, 'private');
+  assert.deepEqual(red.media.map(m => [m.provider, m.url]).sort(),
+    [['local_source', path.join(fs.realpathSync(ROOT), 'jackets/red-back.jpg')], ['local_source', path.join(fs.realpathSync(ROOT), 'jackets/red.jpg')]]);
+  assert.equal(red.artifact.metadata.provenance.library.category, 'clothing');
+  assert.ok(fs.existsSync(path.join(ROOT, 'jackets/red.jpg')), 'originals stay put');
+
+  const arks = (await run('ark.list')).data.arks;
+  const members = async slug => (await run('ark.get', { ark_id: arks.find(a => a.slug === slug).id })).data.artifacts.map(a => a.title).sort();
+  assert.deepEqual(await members('ephemera'), ['weird.jpg']);
+  assert.deepEqual(await members('archive'), ['notes.txt', 'scan.tif']);
+
+  const proposal = (await run('artifact.get', { artifact_id: first.proposal_id })).data.artifact;
+  assert.equal(proposal.context.state, 'applied');
+  assert.ok(!(await run('approval.queue')).data.items.some(i => i.id === first.proposal_id), 'no longer waiting');
+  await assert.rejects(run('library.apply', { proposal_id: first.proposal_id, proposal_hash: first.proposal_hash }), { status: 409, code: 'NOT_PROPOSED' });
+});
+
+test('running it again on the unchanged folder reuses everything', async () => {
+  const before = calls.length;
+  const count = async () => (await run('artifact.list', { limit: 500 })).data.artifacts.length;
+  const again = (await run('library.propose', { root: ROOT, rules: RULES })).data;
+  assert.equal(calls.length, before, 'nothing new to ask the agent about');
+  assert.equal(again.proposal.items.length, 0);
+  assert.ok(again.proposal.existing.length >= 4);
+  const n = await count();
+  const r = (await run('library.apply', { proposal_id: again.proposal_id, proposal_hash: again.proposal_hash })).data;
+  assert.equal(r.created, 0);
+  assert.equal(r.ark_id, applied.ark_id);
+  assert.equal(await count(), n + 0, 'no duplicates');
+});
+
+test('shapeProposal: off-vocabulary, unknown and repeated refs', () => {
+  const profile = L.loadProfile('general');
+  const s = L.shapeProposal({
+    groups: [
+      { title: 'A', category: 'spaceships', files: ['f1'], confidence: 0.9 },
+      { title: 'B', category: 'gear', files: ['f2', 'f9', 'f2'], confidence: 0.9 },
+    ],
+  }, new Set(['f1', 'f2', 'f3']), profile);
+  assert.deepEqual(s.items.map(i => [i.title, i.files]), [['B', ['f2']]]);
+  assert.deepEqual(s.ephemera.map(e => e.ref).sort(), ['f1', 'f3']);
+  assert.equal(s.notes.length, 2);
+});
+
+test('library.apply: a failure partway leaves nothing behind, and the same approval can be retried', async () => {
+  const root2 = path.join(TMP, 'Shelf');
+  fs.mkdirSync(path.join(root2, 'jackets'), { recursive: true });
+  fs.writeFileSync(path.join(root2, 'jackets/red.jpg'), 'shelf red');
+  fs.writeFileSync(path.join(root2, 'jackets/red.md'), 'Shelf copy.');
+  fs.writeFileSync(path.join(root2, 'tent.jpg'), 'shelf tent');
+  const p = (await run('library.propose', { root: root2 })).data;
+  const count = async () => (await run('artifact.list', { limit: 500 })).data.artifacts.length;
+  const n = await count();
+
+  const ArtifactMedia = require('../domain/ArtifactMedia');
+  const save = ArtifactMedia.prototype.save;
+  ArtifactMedia.prototype.save = async function () { throw new Error('disk went away'); };
+  try {
+    await assert.rejects(run('library.apply', { proposal_id: p.proposal_id, proposal_hash: p.proposal_hash }), /disk went away/);
+  } finally { ArtifactMedia.prototype.save = save; }
+  assert.equal(await count(), n, 'rolled back');
+  assert.equal((await run('artifact.get', { artifact_id: p.proposal_id })).data.artifact.context.state, 'proposed');
+
+  const r = (await run('library.apply', { proposal_id: p.proposal_id, proposal_hash: p.proposal_hash })).data;
+  assert.ok(r.created > 0);
+});

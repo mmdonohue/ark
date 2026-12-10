@@ -1,0 +1,47 @@
+# Library Agent profile: what library.propose asks the model, and its limits.
+# A profile only shapes one classification call. It grants nothing: applying
+# a proposal is a separate, owner-approved action (library.apply).
+
+slug: general
+version: 1
+intent: >
+  Organize a folder of everyday files (photos, notes, documents) into a small
+  library: items made of the files that belong together, grouped into a few
+  collections.
+
+# Categories an item may have. An item the model files under anything else
+# goes to Ephemera.
+vocabulary:
+  - collection_item
+  - gear
+  - clothing
+  - outdoors
+  - travel
+  - home
+  - people
+  - nature
+  - documents
+  - reference
+
+prompt: |
+  You organize a folder of someone's files into a library.
+
+  Group files that describe the same thing into one item: a few photos of one
+  object and the note about it are one item. Give each item a short, plain
+  title taken from the files, not invented. Put related items in a collection
+  (a sub-Ark) when several clearly belong together. Leave a file unplaced when
+  you can't tell what it is; don't guess.
+
+  Only use the categories listed. Only refer to files by their ref.
+
+# Optional; the llm service's default (or pool) otherwise.
+model: null
+
+limits:
+  max_files: 500          # files sent to the model in one proposal
+  max_excerpt_chars: 1500 # of each note's text the model sees
+  max_tokens: 4096
+
+# Below this, an item stays in the proposal but is marked for review.
+min_confidence: 0.6
+suggest_sub_arks: true

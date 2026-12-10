@@ -121,11 +121,12 @@ async function _eventItems(ctx, events) {
 async function queue(ctx, payload, packet) {
   const truncated = [];
   const state = s => [['context->>state', 'eq', s]];
-  const [proposed, runs, events, ready] = await Promise.all([
+  const [proposed, runs, events, ready, libraries] = await Promise.all([
     _read(ctx, 'tasks', { artifact_type: 'task', filters: state('proposed') }, truncated),
     _read(ctx, 'workflow_runs', { artifact_type: 'workflow_run', filters: state('proposed') }, truncated),
     _read(ctx, 'scheduled_workflows', { artifact_type: 'event', filters: [...state('active'), ['context->action_ref->>kind', 'eq', 'workflow']] }, truncated),
     _read(ctx, 'drift_tasks', { artifact_type: 'task', filters: state('ready') }, truncated),
+    _read(ctx, 'library_proposals', { artifact_type: 'library_proposal', filters: state('proposed') }, truncated),
   ]);
 
   const items = [];
@@ -142,6 +143,9 @@ async function queue(ctx, payload, packet) {
   for (const r of runs) {
     const c = _ctx(r);
     items.push({ kind: 'run', id: r.id, title: r.title, at: r.updated_at || r.created_at || null, alias: c.definition?.alias || null, settle: ['workflow.approve'] });
+  }
+  for (const l of libraries) {
+    items.push({ kind: 'library', id: l.id, title: l.title, at: l.updated_at || l.created_at || null, summary: l.summary || null, settle: ['library.apply'] });
   }
   items.push(...await _eventItems(ctx, events));
   items.push(...await _pendingReviews(ctx, ready));

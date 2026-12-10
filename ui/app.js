@@ -532,6 +532,7 @@ async function openArtifact(id) {
     a.artifact_type === 'review' && (state.writes.has('task.propose') || state.writes.has('review.dismiss')) ? reviewActions(a) : null,
     a.artifact_type === 'task' ? taskControls(a, c) : null,
     a.artifact_type === 'event' ? eventSection(a, c) : null,
+    a.artifact_type === 'library_proposal' ? librarySection(a, c) : null,
     h('dl', { class: 'kv' }, kv.flatMap(([k, v]) => [h('dt', { text: k }), h('dd', {}, v)])),
     a.body ? h('div', { class: 'section' }, h('div', { class: 'label', text: 'Body' }), h('div', { class: 'body-text', text: a.body })) : null,
     a.artifact_type === 'task' && state.readActions.has('task.history') ? taskHistory(a) : h('div', { class: 'section' },
@@ -1300,11 +1301,57 @@ function reviewActions(review) {
   return box;
 }
 
+// ── library import ───────────────────────────────────────────────────────────
+// A library_proposal: what library.apply would create from a folder. Apply is
+// the one approval; it rechecks the proposal and the folder first.
+function librarySection(a, c) {
+  const m = json(a.metadata);
+  const p = m.proposal;
+  const box = h('section', { class: 'event-box' }, h('div', { class: 'label', text: 'Proposed library' }));
+  if (!p) return box;
+  const file = ref => p.files.find(f => f.ref === ref)?.path || ref;
+  const itemLine = i => h('li', {},
+    h('span', { text: i.title }),
+    h('span', { class: 'faint', text: ` · ${i.category} · ${i.files.length} file${i.files.length === 1 ? '' : 's'}` }),
+    i.review ? h('span', { class: 'chip neutral', text: `review (${Math.round(i.confidence * 100)}%)` }) : null);
+  const group = (title, items) => h('div', {}, h('div', { class: 'label', text: title }), h('ul', {}, ...items));
+  for (const s of p.sub_arks) box.append(group(s.title, p.items.filter(i => i.sub_ark === s.key).map(itemLine)));
+  const loose = p.items.filter(i => !i.sub_ark);
+  if (loose.length) box.append(group('Top level', loose.map(itemLine)));
+  if (p.ephemera.length) box.append(group(`Ephemera (${p.ephemera.length})`, p.ephemera.map(e => h('li', {}, h('span', { class: 'mono', text: file(e.ref) }), h('span', { class: 'faint', text: ` — ${e.reason}` })))));
+  const counts = [
+    p.existing.length ? `${p.existing.length} already in the library` : null,
+    p.archive.length ? `${p.archive.length} to Archive (not read)` : null,
+    p.unsupported.length ? `${p.unsupported.length} unsupported` : null,
+    p.bundles.length ? `${p.bundles.length} ARK bundle${p.bundles.length === 1 ? '' : 's'} (import separately)` : null,
+    p.excluded.length ? `${p.excluded.length} excluded` : null,
+  ].filter(Boolean);
+  if (counts.length) box.append(h('p', { class: 'faint', text: counts.join(' · ') }));
+  if (c.state === 'applied') {
+    box.append(h('p', { class: 'faint', text: `Applied ${rel(c.applied.at)}: ${c.applied.created} created, ${c.applied.reused} reused.` }),
+      h('button', { class: 'btn ghost', type: 'button', text: 'Open the library', onclick: () => openArtifact(c.applied.ark_id) }));
+    return box;
+  }
+  if (c.state !== 'proposed' || !state.writes.has('library.apply')) return box;
+  const err = h('p', { class: 'panel-error', hidden: true });
+  const go = h('button', { class: 'btn', type: 'button', text: 'Apply' });
+  go.onclick = async () => {
+    go.disabled = true;
+    try {
+      await call('library.apply', { proposal_id: a.id, proposal_hash: m.proposal_hash });
+      refreshApprovals();
+      openArtifact(a.id);
+    } catch (e) { err.hidden = false; err.textContent = e.message; go.disabled = false; }
+  };
+  box.append(h('p', { class: 'faint hint', text: `Creates these items, private, from ${p.root}. The files stay where they are. Nothing is published.` }), err, h('div', { class: 'actions' }, go));
+  return box;
+}
+
 // ── needs approval ───────────────────────────────────────────────────────────
 // approval.queue: everything waiting on the owner, across projects. A read —
 // each row opens the artifact, whose own controls approve it.
 const APPROVAL_KIND = {
-  task: 'task', gated_step: 'gated step', pr_intent: 'PR intent', run: 'workflow run', event: 'schedule', review: 'drift review',
+  task: 'task', gated_step: 'gated step', pr_intent: 'PR intent', run: 'workflow run', event: 'schedule', review: 'drift review', library: 'library import',
 };
 
 function approvalWhy(i) {
@@ -1312,6 +1359,7 @@ function approvalWhy(i) {
   if (i.kind === 'review') return `${i.drift.new} new, ${i.drift.changed} changed · from ${i.task_title}`;
   if (i.kind === 'gated_step') return `step ${i.step} of a workflow run`;
   if (i.kind === 'run') return i.alias ? `workflow ${i.alias}` : null;
+  if (i.kind === 'library') return i.summary;
   return null;
 }
 

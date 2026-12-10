@@ -57,6 +57,7 @@ const WRITE_ACTIONS = Object.freeze([
   'event.create', 'event.update', 'event.pause', 'event.resume', 'event.cancel', 'event.approve_workflow',
   'system.cycle',
   'review.dismiss',
+  'library.apply',
   'vessel.quiet', 'vessel.resume',
 ]);
 const DEFAULT_ACTIONS = Object.freeze([...READ_ACTIONS, ...WRITE_ACTIONS]);

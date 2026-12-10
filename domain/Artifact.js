@@ -19,6 +19,9 @@ class Artifact extends Packet {
     if (types.includes('workspace') && !['workspace.provision', 'workspace.recover', 'workspace.cleanup', 'sandbox.exec', 'harness.run', 'github.open_pr'].includes(this.context.action)) {
       throw Object.assign(new Error('Workspace records can only be changed through workspace actions'), { status: 403, code: 'WORKSPACE_PROTECTED' });
     }
+    if (types.includes('library_proposal') && !['library.propose', 'library.apply', 'artifact.archive'].includes(this.context.action)) {
+      throw Object.assign(new Error('A library proposal can only be changed through library.propose or library.apply'), { status: 403, code: 'PROPOSAL_PROTECTED' });
+    }
     if (types.includes('vessel_mode') && !['vessel.quiet', 'vessel.resume'].includes(this.context.action)) {
       throw Object.assign(new Error('Vessel mode can only be changed through vessel.quiet or vessel.resume'), { status: 403, code: 'VESSEL_MODE_PROTECTED' });
     }
