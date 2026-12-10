@@ -171,10 +171,13 @@ offset tag when the camera wrote one), and needs `use_exif: true`
 (`--use-exif` in MemTown), because it opens every image in scope; without it
 the import is refused rather than the rule ignored. An image with no capture
 date is excluded as `no capture date` unless `fallback: modified`; other files
-pass the rule. With `use_exif`, capture dates are also recorded on the
+pass the rule, and so do Archive files, which aren't opened for it. With
+`use_exif`, capture dates are also recorded on the
 proposal's files and as `captured_at` on the items. `exclude` leaves files out,
-`archive` sends them to the Archive Ark unread, and `include` (default
-everything) limits the rest.
+`archive` sends them to the Archive Ark: they're hashed (for the folder's
+fingerprint and for re-runs) but never opened for capture dates, filtered by
+`taken`, or shown to the agent. `include` (default everything) limits the
+rest.
 Secrets and tool folders (`.env`, keys, `.git`, `node_modules`, `.ssh`) are
 always left out, links are never followed, and ARK bundles and unsupported
 files are listed but not read.

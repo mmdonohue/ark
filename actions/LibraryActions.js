@@ -225,13 +225,14 @@ async function inventory(root, rules, { useExif = false } = {}) {
   };
   walk('');
 
-  // Capture dates, for images still in scope. Other files aren't photos and
-  // pass the taken rule untouched.
+  // Capture dates, for images still in scope. Archive files are never opened
+  // for them (or filtered by them), and files that aren't photos pass the
+  // taken rule untouched.
   if (useExif) {
     const kept = [];
     for (const f of files) {
       const ext = path.extname(f.path).slice(1).toLowerCase();
-      if (!IMAGE_EXTS.has(ext)) { kept.push(f); continue; }
+      if (!IMAGE_EXTS.has(ext) || glob.matchAny(archive, f.path)) { kept.push(f); continue; }
       const abs = path.join(root, f.path);
       let taken = await captureDate(abs);
       if (taken) f.taken = taken;
