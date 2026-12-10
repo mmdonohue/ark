@@ -29,6 +29,8 @@
 //   ark rescan [slug]                             register/update pipeline recipe(s)
 //   ark status                                     vessel/owner/pipelines/media summary
 //   ark fork <name> <new-name>                     copy a whole local instance, versioned
+//   ark export <ark_id> > ark.bundle.json          one Ark, its history and a ledger summary (ark.export)
+//   ark import <bundle.json>                       a copy of an exported Ark, private, new ids (ark.import)
 //   ark publish <pipeline_slug> <bucket>            cache bucket -> local Ark -> cloud Supabase
 //   ark seed-projects                              project-base + developer template (idempotent)
 //   ark serve [--port n] [--read-only]              Mission Control on 127.0.0.1 (token-gated)
@@ -124,6 +126,8 @@ const USAGE = [
   "  ark pipeline [slug] [--path <dir>]             run a pipeline, or pick one interactively",
   "  ark cache <slug> <bucket>                      materialize a cache bucket's stubs into a media/ folder",
   "  ark fork <name> <new-name>                     copy a whole local instance, versioned",
+  "  ark export <ark_id> > ark.bundle.json          one Ark, its history and a ledger summary",
+  "  ark import <bundle.json>                       a copy of an exported Ark: private, new ids",
   "  ark publish <pipeline_slug> <bucket>            cache bucket -> local Ark -> cloud Supabase",
   "               [--dry-run] [--cloud-actor <id>] [--device-label <name>]",
   "  ark seed-projects                              project-base + developer template (idempotent)",
@@ -322,6 +326,13 @@ function parseArgs(argv) {
   return { command, positional, payload, opts };
 }
 
+function readBundle(file) {
+  if (!file) throw new Error('Usage: ark import <bundle.json>');
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (err) { throw new Error(`Can't read ${file}: ${err.message}`); }
+  try { return JSON.parse(text); } catch { throw new Error(`${file} is not JSON`); }
+}
+
 // action + payload for each shorthand command, given its positional args
 function resolveShorthand(command, positional, opts) {
   switch (command) {
@@ -334,6 +345,8 @@ function resolveShorthand(command, positional, opts) {
     case 'health':    return { action: 'system.health', payload: opts.lookback ? { hours: opts.lookback } : {} };
     case 'mode':      return { action: 'vessel.mode', payload: {} };
     case 'version': return { action: 'runtime.version', payload: {} };
+    case 'export':  return { action: 'ark.export', payload: { ark_id: positional[0] } };
+    case 'import':  return { action: 'ark.import', payload: { bundle: readBundle(positional[0]) } };
     // Installing checks first, shows what it found and asks (see below).
     case 'update':  return { action: opts.rollback && !opts.check ? 'runtime.rollback' : 'runtime.check', payload: {} };
     default:      return null;
@@ -1073,7 +1086,12 @@ async function main() {
     action  = positional[0];
     payload = rawPayload;
   } else {
-    const shorthand = resolveShorthand(command, positional, opts);
+    let shorthand;
+    try { shorthand = resolveShorthand(command, positional, opts); } catch (err) {
+      console.error(err.message);
+      process.exitCode = 1;
+      return;
+    }
     if (shorthand) { action = shorthand.action; payload = shorthand.payload; }
   }
 
@@ -1150,6 +1168,13 @@ async function main() {
       printTable(realLog, result.data.artifacts, ['id', 'artifact_type', 'title', 'status']);
     } else if (command === 'arks') {
       printTable(realLog, result.data.arks, ['id', 'title', 'status']);
+    } else if (command === 'export') {
+      realLog(JSON.stringify(result.data.bundle, null, 2));
+    } else if (command === 'import') {
+      const r = result.data;
+      if (r.already_imported) realLog(`Already imported as ${r.ark_id}.`);
+      else realLog(`Imported ${r.imported.artifacts} artifact${r.imported.artifacts === 1 ? '' : 's'} as Ark ${r.ark_id} (private).`);
+      for (const n of r.notes || []) console.error(n);
     } else if (command === 'ledger') {
       printTable(realLog, result.data.ledger, ['id', 'action', 'status', 'resolution', 'opened_at']);
     } else if (command === 'mode') {

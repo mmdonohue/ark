@@ -16,6 +16,12 @@
 
 const ArtifactLedger = require('../domain/ArtifactLedger');
 
+// Payloads too large, or too full of content, to copy into the ledger: what
+// the entry keeps instead. An imported bundle is pinned by its hash.
+const LEDGER_PAYLOAD = {
+  'ark.import': p => ({ bundle_hash: p?.bundle?.bundle_hash ?? null, source_ark_id: p?.bundle?.source?.ark_id ?? null }),
+};
+
 // ── ledger.open — merge — payload: ['ledger_id'] ─────────────────────────────
 async function open(stageCtx, canonicalPacket, ep) {
   const ledger = new ArtifactLedger({
@@ -23,7 +29,7 @@ async function open(stageCtx, canonicalPacket, ep) {
     actor_id:          stageCtx.user_id   || null,
     action:            canonicalPacket.action,
     contract_id:       ep.contract_def?.id || null,
-    canonical_payload: canonicalPacket.payload || {},
+    canonical_payload: LEDGER_PAYLOAD[canonicalPacket.action]?.(canonicalPacket.payload) ?? (canonicalPacket.payload || {}),
     resolved_contract: ep.contract_def ? {
       id:    ep.contract_def.id,
       slug:  ep.contract_def.slug,

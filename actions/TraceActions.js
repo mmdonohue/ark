@@ -226,6 +226,9 @@ function _defaultCapabilities(domain, verb, rank = null, action = `${domain}.${v
     if (verb === 'create')     caps.push('artifact.create');
     if (verb === 'archive')    caps.push('artifact.archive');
     if (verb === 'resolve_url') caps.push('artifact.read');
+    // Never a guest's (GUEST_CAPABILITIES); ark.export also checks ownership.
+    if (domain === 'ark' && verb === 'export') caps.push('artifact.export');
+    if (domain === 'ark' && verb === 'import') caps.push('artifact.import', 'artifact.write', 'artifact.create');
     // Its own capability, deliberately never folded into artifact.write —
     // liking is the one write anyone (including GUEST) may do to ANY
     // visible artifact, not just their own. See GUEST_CAPABILITIES below.
