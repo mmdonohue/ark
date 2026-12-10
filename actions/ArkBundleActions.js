@@ -63,9 +63,21 @@ const httpsOrNull = v => {
 };
 
 // One media row as an import stores it, plus what was dropped from it.
+const MEDIA_TYPES = new Set(['image', 'video', 'audio', 'file']);
+const count = v => (Number.isInteger(v) && v >= 0 && v <= Number.MAX_SAFE_INTEGER ? v : null);
+const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : null);
+
 function importedMedia(m, dropped) {
-  const row = {};
-  for (const f of MEDIA_FIELDS) if (m[f] !== undefined && f !== 'metadata' && f !== 'content_hash') row[f] = m[f];
+  // Every field typed: what a page shows (title, caption, alt), how it lays
+  // it out (sizes, order), and what kind of media it is.
+  const row = {
+    media_type: MEDIA_TYPES.has(m.media_type) ? m.media_type : 'file',
+    provider: typeof m.provider === 'string' && /^[a-z_]{1,40}$/.test(m.provider) ? m.provider : null,
+    url: m.url ?? null, thumbnail_url: m.thumbnail_url ?? null, mime_type: m.mime_type ?? null,
+    title: text(m.title, 500), caption: text(m.caption, 2000), alt: text(m.alt, 1000),
+    file_size: count(m.file_size), width: count(m.width), height: count(m.height),
+    duration_seconds: count(m.duration_seconds), sort_order: count(m.sort_order) ?? 0,
+  };
   for (const f of ['url', 'thumbnail_url']) {
     if (row[f] != null && !httpsOrNull(row[f])) { row[f] = null; dropped.media_urls++; }
   }
@@ -400,6 +412,9 @@ const storedEvent = e => ({
   event_type: e.event_type, event_name: e.event_name ?? null, payload: e.payload,
   related_artifact_id: e.related_artifact_id ?? null, actor: e.actor ?? null, created_at: e.created_at ?? null,
 });
+// The export's own counters, and nothing else a bundle puts there.
+const storedOmitted = o => Object.fromEntries(['artifacts', 'relations', 'references', 'data_urls']
+  .map(k => [k, Number.isInteger(o?.[k]) && o[k] >= 0 ? o[k] : 0]));
 const storedLedger = l => ({ id: l.id, action: l.action, status: l.status ?? null, opened_at: l.opened_at ?? null, closed_at: l.closed_at ?? null });
 
 async function _deleteImported(newIds) {
@@ -494,7 +509,7 @@ async function importArk(ctx, payload, packet) {
         payload: {
           bundle_hash: hash, source_ark_id: root.id, source_artifact_id: a.id, source_content_hash: a.content_hash,
           history: (historyOf.get(a.id) || []).map(storedEvent),
-          ...(a === root ? { ledger: bundle.ledger.map(storedLedger), omitted: bundle.omitted || {}, dropped } : {}),
+          ...(a === root ? { ledger: bundle.ledger.map(storedLedger), omitted: storedOmitted(bundle.omitted), dropped } : {}),
         },
       });
     }

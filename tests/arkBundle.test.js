@@ -323,3 +323,24 @@ test("ark.import: a custom entry relation keeps the Ark's members; counts are wh
 
   await assert.rejects(run('ark.import', { bundle: rehash({ ...copy(bundle), entry_relation: 'steward' }) }), { status: 422 });
 });
+
+test('ark.import: omitted keeps only its counters, and media fields are typed', async () => {
+  const b = copy(bundle);
+  b.omitted = { artifacts: 2, relations: -1, references: 'many', data_urls: 1.5, extra: { blob: 'x'.repeat(100000) } };
+  const first = b.artifacts.find(a => a.title === 'First');
+  b.media.push({ artifact_id: first.id, media_type: '<script>', provider: 'Evil Provider!', url: 'https://cdn.example/typed.jpg',
+    title: { not: 'text' }, caption: 'c'.repeat(5000), file_size: '12', width: -5, height: 3.5, duration_seconds: 7, sort_order: 'last', metadata: {} });
+  const root = b.artifacts.find(a => a.id === b.source.ark_id);
+  root.title = 'Gallery typed';
+  root.content_hash = B.contentHash(root);
+  const r = (await run('ark.import', { bundle: rehash(b) })).data;
+
+  const rootEvent = (await run('artifact.events.list', { artifact_id: r.ark_id })).data.events.find(e => e.event_type === 'artifact.imported');
+  assert.deepEqual(rootEvent.payload.omitted, { artifacts: 2, relations: 0, references: 0, data_urls: 0 });
+
+  const firstId = (await run('ark.get', { ark_id: r.ark_id })).data.artifacts.find(a => a.title === 'First').id;
+  const m = (await run('artifact.get', { artifact_id: firstId })).data.media.find(x => x.url === 'https://cdn.example/typed.jpg');
+  assert.deepEqual(
+    [m.media_type, m.provider, m.title, m.caption.length, m.file_size, m.width, m.height, m.duration_seconds, m.sort_order],
+    ['file', null, null, 2000, null, null, null, 7, 0]);
+});
