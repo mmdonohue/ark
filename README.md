@@ -197,8 +197,10 @@ types. The bundle records how each Ark in it links its members
 (`entry_relations`, by Ark id), and those links come in as the entry relation
 that Ark has here (its template's when that template exists, otherwise
 `contains`), so members stay members whatever the type was called, nested
-Arks included. An import takes at most 50,000 media rows, and an inline image
-over the export's 1 MB cap is dropped. Anything else is dropped and counted in the import's notes. Metadata
+Arks included. An import takes at most 10,000 artifacts, 50,000 relations and
+50,000 media rows, with 100 MB of inline media in all; an inline image over
+the export's 1 MB cap is dropped. Import is owner only (rank 100): it writes
+many artifacts and inline media in one call, outside the upload path. Anything else is dropped and counted in the import's notes. Metadata
 keys ARK reads as authority (`provenance`, `template_provenance`,
 `source_hash`, `rank`, `seravanna_user_id`, `capabilities`, `in_catalog`,
 `price`, `availability`, `fulfillment`) are kept as evidence under

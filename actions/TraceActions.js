@@ -199,6 +199,7 @@ const RANK_REQUIRED = {
   'sandbox.exec': 100, // runs a command in an approved workspace's network-none container — owner, or that task's own agent run
   'github.read':  100, // reads GitHub with the host's gh login — owner, or an agent run whose task lists the repository
   'github.write': 100, // pushes a reviewed workspace and opens a draft PR — foreground owner only, never an agent or a cycle
+  'artifact.import': 100, // ark.import: many artifacts and inline media in one call, outside the upload path — owner only
 };
 
 // GUEST (rank 0, anonymous — see TraceActions.verify) gets an explicit

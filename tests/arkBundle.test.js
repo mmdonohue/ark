@@ -400,3 +400,20 @@ test('ark.import: artifact and relation counts are capped before anything is has
     } finally { B.LIMITS[key] = saved; }
   }
 });
+
+test('ark.import: owner only; null entries are a 422; inline media is capped in total', async () => {
+  const USER = { ark_actor_id: 'actor-user', user_id: 5, store_id: 1, role: 'USER', rank: 10, source: 'test' };
+  await assert.rejects(run('ark.import', { bundle }, USER), { status: 403, code: 'CAPABILITY_DENIED' });
+
+  for (const k of ['media', 'history', 'relations', 'artifacts', 'ledger']) {
+    const b = copy(bundle);
+    b[k] = [...b[k], null];
+    await assert.rejects(run('ark.import', { bundle: b }), err => err.status === 422 && err.message.includes(`bundle.${k}`), k);
+  }
+
+  const saved = B.LIMITS.data_url_total_chars;
+  B.LIMITS.data_url_total_chars = 10;
+  try {
+    await assert.rejects(run('ark.import', { bundle }), err => err.status === 422 && /Inline media/.test(err.message));
+  } finally { B.LIMITS.data_url_total_chars = saved; }
+});
