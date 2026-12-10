@@ -374,3 +374,29 @@ test('ark.import: omitted keeps only its counters, and media fields are typed', 
     [m.media_type, m.provider, m.title, m.caption.length, m.file_size, m.width, m.height, m.duration_seconds, m.sort_order],
     ['file', null, null, 2000, null, null, null, 7, 0]);
 });
+
+test("an Ark named Ephemera or Archive (made or imported) never becomes the store's singleton", async () => {
+  const Artifact = require('../domain/Artifact');
+  const store = { ...ADMIN, store_id: 7 };
+  for (const name of ['Ephemera', 'Archive']) {
+    const b = copy(bundle);
+    b.artifacts.find(a => a.id === b.source.ark_id).title = name;
+    b.artifacts.forEach(a => { a.content_hash = B.contentHash(a); });
+    const imported = (await run('ark.import', { bundle: rehash(b) }, store)).data.ark_id;
+    const made = (await run('ark.create', { title: name }, store)).data.ark.id;
+    const singleton = await (name === 'Ephemera' ? Artifact.getOrCreateEphemera(store) : Artifact.getOrCreateArchive(store));
+    assert.ok(![imported, made].includes(singleton), `${name}: the store gets its own`);
+    const { data } = await Artifact.db.from('artifacts').select('slug').in('id', [imported, made]);
+    assert.ok(data.every(r => r.slug !== name.toLowerCase()), `${name}: neither takes the reserved slug`);
+  }
+});
+
+test('ark.import: artifact and relation counts are capped before anything is hashed', async () => {
+  for (const [key, list] of [['artifacts', 'artifacts'], ['relations', 'relations']]) {
+    const saved = B.LIMITS[key];
+    B.LIMITS[key] = 1;
+    try {
+      await assert.rejects(run('ark.import', { bundle: { ...copy(bundle), bundle_hash: 'not checked yet' } }), err => err.status === 422 && err.message.includes(`More than 1 ${list}`), key);
+    } finally { B.LIMITS[key] = saved; }
+  }
+});
