@@ -89,6 +89,19 @@ test('quiet survives a restart; only vessel.resume ends it', async () => {
   await assert.rejects(run('vessel.resume'), err => err.code === 'NOT_QUIET');
 });
 
+test('one store cannot quiet or resume another store', async () => {
+  const other = { ...OWNER, store_id: 2, ark_actor_id: 'other-owner' };
+  await run('vessel.quiet');
+  try {
+    assert.equal((await run('vessel.mode', {}, other)).data.mode, 'normal');
+    await assert.rejects(run('vessel.resume', {}, other), err => err.code === 'NOT_QUIET');
+    assert.equal((await run('vessel.mode')).data.mode, 'lamb');
+    assert.notEqual((await run('system.cycle', { wait: true }, other)).data.quiet, true);
+  } finally {
+    await run('vessel.resume');
+  }
+});
+
 test('ordinary artifact and ark actions cannot create, alter, or archive vessel mode', async () => {
   const protectedMode = err => err.code === 'VESSEL_MODE_PROTECTED';
   await assert.rejects(run('artifact.create', { artifact_type: 'vessel_mode', slug: 'vessel-mode', title: 'fake' }, USER), protectedMode);
