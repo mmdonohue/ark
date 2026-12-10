@@ -340,4 +340,4 @@ async function health(ctx, payload, packet) {
   return { data: { at: _iso(Date.now()), hours, drivers, cycle } };
 }
 
-module.exports = { cycle, drain, running, health, STALE_AFTER_MS, _internals: { occurrenceId, _uuidv5, _pool } };
+module.exports = { cycle, drain, running, health, STALE_AFTER_MS, _internals: { occurrenceId, _uuidv5, _pool, _isDuplicate } };

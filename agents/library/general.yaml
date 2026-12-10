@@ -45,3 +45,5 @@ limits:
 # Below this, an item stays in the proposal but is marked for review.
 min_confidence: 0.6
 suggest_sub_arks: true
+# Note excerpts go to the llm service's provider. false: file names only.
+send_excerpts: true

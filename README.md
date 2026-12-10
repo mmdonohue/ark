@@ -175,13 +175,28 @@ doesn't list, go to Ephemera, and an item below the profile's
 aren't sent again. The proposal is a `library_proposal` artifact with a hash,
 and it waits in `approval.queue`. Only library actions can change it.
 
+**What leaves the machine, before any approval:** proposing sends the
+candidate files' names and paths, and up to `max_excerpt_chars` of each
+note's text, to the `llm` service's provider: OpenRouter by default, or
+whatever `OPENROUTER_BASE_URL` points at, such as a local model. Archive,
+excluded and unsupported files are never sent. A note whose name or excerpt
+looks like it holds a credential (a private key, a cloud or API token, a
+`password:` line) is sent by name only and listed in the proposal's
+`withheld_excerpts`. That check is a backstop, not a guarantee, so exclude
+folders that hold secrets. A profile with `send_excerpts: false` sends names
+only. `root` can be any folder the owner names, which is why both actions are
+owner only.
+
 `library.apply {proposal_id, proposal_hash}` is the one approval. It checks
 the hash and that the folder hasn't changed since (excluded files don't
 count), then creates the library Ark, its sub-Arks and items, Ephemera and
 Archive members, all private, with the files left where they are
 (`local_source` media). If a write fails, what it created is removed and the
 same approval can be retried. Running it again on an unchanged folder reuses
-everything. Both actions are owner only, and publishing is separate.
+everything. Only one apply of a proposal runs at a time: a concurrent one is
+refused (`APPLY_IN_PROGRESS`), and a claim left by a process that died is
+taken over after 15 minutes. Both actions are owner only, and publishing is
+separate.
 
 ### Identity
 

@@ -25,6 +25,7 @@ const { _recordEvent } = require('./ArtifactActions');
 const { resolveSlug }  = require('./ArkActions');
 const { toSlug }       = require('../domain/slug');
 const glob             = require('../utils/glob');
+const { _uuidv5, _isDuplicate } = require('./SystemActions')._internals;
 
 const PROFILE_DIR = path.join(__dirname, '..', 'agents', 'library');
 const FORMAT = 'library-proposal/1';
@@ -41,6 +42,22 @@ const NOTE_EXTS = new Set(['md', 'markdown', 'txt']);
 const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', tif: 'image/tiff', tiff: 'image/tiff' };
 
 const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
+
+// Note text the agent sees leaves this machine (to the llm service's
+// provider). An excerpt that looks like it holds a credential, or a note
+// named like one, is sent by name only.
+const SECRET_TEXT = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\b(?:sk|pk|rk)_(?:live|test)_[0-9a-zA-Z]{10,}/,
+  /\bgh[pousr]_[A-Za-z0-9]{30,}/,
+  /\bxox[abpr]-[A-Za-z0-9-]{10,}/,
+  /\bsk-[A-Za-z0-9_-]{20,}/,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./,
+  /\b(?:password|passwd|passphrase|secret|api[_-]?key|access[_-]?token|token)\s*[:=]\s*\S{6,}/i,
+];
+const SECRET_NAME = /(?:secret|password|passwd|credential|token|api[_-]?key|private[_-]?key)/i;
+const looksSecret = (rel, text) => SECRET_NAME.test(path.posix.basename(rel)) || SECRET_TEXT.some(re => re.test(text));
 
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -70,6 +87,7 @@ function loadProfile(slug = 'general') {
     limits: { max_files: limits.max_files ?? 500, max_excerpt_chars: limits.max_excerpt_chars ?? 1500, max_tokens: limits.max_tokens ?? 4096 },
     min_confidence: p.min_confidence ?? 0.6,
     suggest_sub_arks: p.suggest_sub_arks !== false,
+    send_excerpts: p.send_excerpts !== false,
   };
 }
 
@@ -298,10 +316,15 @@ async function propose(ctx, payload, packet) {
 
   let shaped = { sub_arks: [], items: [], ephemera: [], notes: [] };
   let model_used = null;
+  const withheld = [];
   if (candidates.length) {
     const items = candidates.map(f => {
       const item = { ref: f.ref, path: f.path, kind: f.kind };
-      if (f.kind === 'note') item.excerpt = fs.readFileSync(path.join(root, f.path), 'utf8').slice(0, profile.limits.max_excerpt_chars);
+      if (f.kind === 'note' && profile.send_excerpts) {
+        const excerpt = fs.readFileSync(path.join(root, f.path), 'utf8').slice(0, profile.limits.max_excerpt_chars);
+        if (looksSecret(f.path, excerpt)) withheld.push(f.path);
+        else item.excerpt = excerpt;
+      }
       return item;
     });
     const result = await Packet.service('llm').completeJSON({
@@ -325,7 +348,8 @@ async function propose(ctx, payload, packet) {
     sub_arks: shaped.sub_arks, items: shaped.items, ephemera: shaped.ephemera,
     existing: [...existing].map(([artifact_id, refs]) => ({ artifact_id, files: refs })),
     archive: byRoute('archive'), bundles: byRoute('bundle'), unsupported: byRoute('unsupported'),
-    notes: shaped.notes,
+    notes: [...shaped.notes, ...withheld.map(p => `${p} looked like it holds a credential; the agent saw its name only`)],
+    withheld_excerpts: withheld,
   };
   const proposal_hash = `sha256:${sha256(canonical(proposal))}`;
   const review = proposal.items.filter(i => i.review).length;
@@ -354,6 +378,42 @@ async function propose(ctx, payload, packet) {
 
 // ── library.apply ──────────────────────────────────────────────────────────
 
+// One apply at a time per proposal. The claim is a raw insert whose id is
+// fixed by the proposal, the same way system.cycle claims an occurrence: the
+// first insert wins and a concurrent apply gets a duplicate key. It stays
+// after success, so the proposal can't be applied twice; a failed apply
+// removes it so the same approval can be retried. One left 'claimed' by a
+// process that died is taken over after CLAIM_STALE_MS.
+const CLAIM_NS = '0b8f6a52-6f1e-4c0a-9d6b-2f4f3c1a7e90';
+const CLAIM_STALE_MS = 15 * 60 * 1000;
+const claimId = proposalId => _uuidv5(`library.apply|${proposalId}`, CLAIM_NS);
+
+async function _insertClaim(ctx, id, proposalId) {
+  let error;
+  try {
+    ({ error } = await Artifact.db.from('artifact_chains').insert({
+      id, store_id: ctx.store_id ?? null, principal_id: ctx.user_id ?? null,
+      action: 'library.apply', status: 'claimed', context: { proposal_id: proposalId }, started_at: new Date().toISOString(),
+    }));
+  } catch (err) { error = err; }
+  if (!error) return true;
+  if (_isDuplicate(error)) return false;
+  throw new Error(`library.apply claim failed: ${error.message}`);
+}
+
+async function claim(ctx, proposalId) {
+  const id = claimId(proposalId);
+  if (await _insertClaim(ctx, id, proposalId)) return id;
+  const { data } = await Artifact.db.from('artifact_chains').select('status, started_at').eq('id', id).maybeSingle();
+  if (data?.status === 'claimed' && Date.now() - Date.parse(data.started_at) > CLAIM_STALE_MS) {
+    await Artifact.db.from('artifact_chains').delete().eq('id', id).eq('started_at', data.started_at);
+    if (await _insertClaim(ctx, id, proposalId)) return id;
+  }
+  throw data?.status === 'applied'
+    ? fail(409, 'NOT_PROPOSED', 'This proposal is applied')
+    : fail(409, 'APPLY_IN_PROGRESS', 'This proposal is being applied');
+}
+
 const itemKey = (root, shas) => `item:${sha256(`${root}\n${[...shas].sort().join('\n')}`)}`;
 
 async function findByKey(ctx, key) {
@@ -376,11 +436,17 @@ async function apply(ctx, payload, packet) {
   const actual = `sha256:${sha256(canonical(proposal))}`;
   if (actual !== stored || stored !== proposal_hash) throw fail(409, 'PROPOSAL_CHANGED', 'The proposal is not the one that was reviewed');
 
-  const root = resolveRoot(proposal.root);
-  const inv = await inventory(root, proposal.rules);
-  if (inv.fingerprint !== proposal.workspace_fingerprint) {
-    throw fail(409, 'WORKSPACE_CHANGED', 'Files in the folder changed since this proposal; propose again');
-  }
+  const claimed = await claim(ctx, proposal_id);
+  const release = async () => { try { await Artifact.db.from('artifact_chains').delete().eq('id', claimed); } catch { /* the original error matters more */ } };
+
+  let root;
+  try {
+    root = resolveRoot(proposal.root);
+    const inv = await inventory(root, proposal.rules);
+    if (inv.fingerprint !== proposal.workspace_fingerprint) {
+      throw fail(409, 'WORKSPACE_CHANGED', 'Files in the folder changed since this proposal; propose again');
+    }
+  } catch (err) { await release(); throw err; }
 
   const byRef = new Map(proposal.files.map(f => [f.ref, f]));
   const created = [];
@@ -473,6 +539,7 @@ async function apply(ctx, payload, packet) {
       await quietly(db.from('artifact_relations').delete().in('source_artifact_id', created));
       await quietly(db.from('artifacts').delete().in('id', created));
     }
+    await release();
     throw err;
   }
 
@@ -480,6 +547,7 @@ async function apply(ctx, payload, packet) {
   const done = new Artifact({ id: proposal_id }, { context: ctx });
   done.assign({ context: { ...c, state: 'applied', applied } });
   await done.save();
+  await Artifact.db.from('artifact_chains').update({ status: 'applied', completed_at: applied.at }).eq('id', claimed);
 
   packet._objects['ark'] = { id: libraryArk };
   packet.log.push(`library.apply → ${proposal_id}: ${created.length} created, ${reused} reused, into ${libraryArk}`);

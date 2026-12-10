@@ -234,3 +234,62 @@ test('library.apply: a failure partway leaves nothing behind, and the same appro
   const r = (await run('library.apply', { proposal_id: p.proposal_id, proposal_hash: p.proposal_hash })).data;
   assert.ok(r.created > 0);
 });
+
+const freshFolder = (name, files) => {
+  const root = path.join(TMP, name);
+  for (const [rel, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), content);
+  }
+  return root;
+};
+
+test('library.apply: two at once on one proposal create it once', async () => {
+  const root = freshFolder('Twice', { 'jackets/red.jpg': 'twice red', 'jackets/red.md': 'Twice.', 'loose.jpg': 'twice loose' });
+  const p = (await run('library.propose', { root })).data;
+  const count = async () => (await run('artifact.list', { limit: 500 })).data.artifacts.length;
+  const n = await count();
+  const results = await Promise.allSettled([1, 2].map(() =>
+    run('library.apply', { proposal_id: p.proposal_id, proposal_hash: p.proposal_hash })));
+  const ok = results.filter(r => r.status === 'fulfilled');
+  const refused = results.filter(r => r.status === 'rejected');
+  assert.equal(ok.length, 1, 'one apply wins');
+  assert.equal(refused[0].reason.status, 409);
+  assert.ok(['APPLY_IN_PROGRESS', 'NOT_PROPOSED'].includes(refused[0].reason.code));
+  assert.equal(await count(), n + ok[0].value.data.created, 'nothing created twice');
+});
+
+test('library.apply: a claim left by a process that died is taken over once stale', async () => {
+  const Artifact = require('../domain/Artifact');
+  const { _uuidv5 } = require('../actions/SystemActions')._internals;
+  const root = freshFolder('Stale', { 'a.jpg': 'stale a' });
+  const p = (await run('library.propose', { root })).data;
+  const id = _uuidv5(`library.apply|${p.proposal_id}`, '0b8f6a52-6f1e-4c0a-9d6b-2f4f3c1a7e90');
+  const insert = started => Artifact.db.from('artifact_chains').insert({ id, store_id: 1, action: 'library.apply', status: 'claimed', context: {}, started_at: started });
+
+  await insert(new Date().toISOString());
+  await assert.rejects(run('library.apply', { proposal_id: p.proposal_id, proposal_hash: p.proposal_hash }), { status: 409, code: 'APPLY_IN_PROGRESS' });
+  await Artifact.db.from('artifact_chains').delete().eq('id', id);
+  await insert(new Date(Date.now() - 60 * 60 * 1000).toISOString());
+  const r = (await run('library.apply', { proposal_id: p.proposal_id, proposal_hash: p.proposal_hash })).data;
+  assert.ok(r.created > 0);
+  const { data } = await Artifact.db.from('artifact_chains').select('status').eq('id', id).single();
+  assert.equal(data.status, 'applied');
+});
+
+test('library.propose: a note that looks like it holds a credential is sent by name only', async () => {
+  const root = freshFolder('Notes', {
+    'recipe.md': 'Pancakes: flour, milk, eggs.',
+    'server.md': 'ssh in with\n-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n',
+    'wifi.txt': 'home network password: hunter2hunter2',
+    'passwords.md': 'nothing obvious in here',
+  });
+  const p = (await run('library.propose', { root })).data;
+  const sent = Object.fromEntries(calls[calls.length - 1].map(f => [f.path, f.excerpt]));
+  assert.equal(sent['recipe.md'], 'Pancakes: flour, milk, eggs.');
+  for (const name of ['server.md', 'wifi.txt', 'passwords.md']) {
+    assert.ok(name in sent, `${name} is still listed`);
+    assert.equal(sent[name], undefined, `${name} has no excerpt`);
+  }
+  assert.deepEqual(p.proposal.withheld_excerpts.sort(), ['passwords.md', 'server.md', 'wifi.txt']);
+});
