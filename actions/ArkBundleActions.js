@@ -51,7 +51,7 @@ const AUTHORITY_METADATA = [
 // archived_path names), so only the display role is kept.
 const MEDIA_ROLES = new Set(['archival_master']);
 // Limits on what an import stores as history. Hashes don't bound size.
-const LIMITS = { events: 20_000, event_bytes: 256 * 1024, history_bytes: 20 * 1024 * 1024, ledger: 50_000, media: 50_000, data_url_chars: 1_400_000, artifacts: 10_000, relations: 50_000 };
+const LIMITS = { events: 20_000, event_bytes: 256 * 1024, history_bytes: 20 * 1024 * 1024, ledger: 50_000, media: 50_000, data_url_chars: 1_400_000, artifacts: 10_000, relations: 50_000, data_url_total_chars: 100_000_000 };
 const ACTOR_LABEL = /^actor-\d{1,6}$/;
 const sizeOf = v => Buffer.byteLength(JSON.stringify(v ?? null));
 const RASTER_DATA_URL = /^data:image\/(png|jpeg|gif|webp|avif|heic|heif);base64,[A-Za-z0-9+/]+=*$/;
@@ -344,12 +344,18 @@ function validate(bundle) {
   for (const k of ['artifacts', 'relations', 'history', 'ledger', 'media']) {
     if (!Array.isArray(bundle[k])) throw fail(`bundle.${k} must be an array`);
   }
+  // Every entry an object, so a null or a string is a 422 here, not a crash later.
+  for (const k of ['artifacts', 'relations', 'history', 'ledger', 'media']) {
+    if (bundle[k].some(x => !x || typeof x !== 'object' || Array.isArray(x))) throw fail(`bundle.${k} holds an entry that isn't an object`);
+  }
   // Counts first: nothing is hashed or walked for a bundle too big to take.
   if (bundle.media.length > LIMITS.media) throw fail(`More than ${LIMITS.media} media rows`);
   if (bundle.artifacts.length > LIMITS.artifacts) throw fail(`More than ${LIMITS.artifacts} artifacts`);
   if (bundle.relations.length > LIMITS.relations) throw fail(`More than ${LIMITS.relations} relations`);
   if (bundle.history.length > LIMITS.events) throw fail(`More than ${LIMITS.events} history events`);
   if (bundle.ledger.length > LIMITS.ledger) throw fail(`More than ${LIMITS.ledger} ledger entries`);
+  const inline = bundle.media.reduce((n, m) => n + (typeof m.data_url === 'string' ? m.data_url.length : 0), 0);
+  if (inline > LIMITS.data_url_total_chars) throw fail(`Inline media over ${Math.round(LIMITS.data_url_total_chars / 1e6)} MB in all`);
   if (bundleHash(bundle) !== bundle.bundle_hash) throw fail('The bundle hash does not match its content');
 
   const ids = new Set();
