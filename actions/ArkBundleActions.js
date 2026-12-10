@@ -51,7 +51,7 @@ const AUTHORITY_METADATA = [
 // archived_path names), so only the display role is kept.
 const MEDIA_ROLES = new Set(['archival_master']);
 // Limits on what an import stores as history. Hashes don't bound size.
-const LIMITS = { events: 20_000, event_bytes: 256 * 1024, history_bytes: 20 * 1024 * 1024, ledger: 50_000, media: 50_000, data_url_chars: 1_400_000 };
+const LIMITS = { events: 20_000, event_bytes: 256 * 1024, history_bytes: 20 * 1024 * 1024, ledger: 50_000, media: 50_000, data_url_chars: 1_400_000, artifacts: 10_000, relations: 50_000 };
 const ACTOR_LABEL = /^actor-\d{1,6}$/;
 const sizeOf = v => Buffer.byteLength(JSON.stringify(v ?? null));
 const RASTER_DATA_URL = /^data:image\/(png|jpeg|gif|webp|avif|heic|heif);base64,[A-Za-z0-9+/]+=*$/;
@@ -344,6 +344,12 @@ function validate(bundle) {
   for (const k of ['artifacts', 'relations', 'history', 'ledger', 'media']) {
     if (!Array.isArray(bundle[k])) throw fail(`bundle.${k} must be an array`);
   }
+  // Counts first: nothing is hashed or walked for a bundle too big to take.
+  if (bundle.media.length > LIMITS.media) throw fail(`More than ${LIMITS.media} media rows`);
+  if (bundle.artifacts.length > LIMITS.artifacts) throw fail(`More than ${LIMITS.artifacts} artifacts`);
+  if (bundle.relations.length > LIMITS.relations) throw fail(`More than ${LIMITS.relations} relations`);
+  if (bundle.history.length > LIMITS.events) throw fail(`More than ${LIMITS.events} history events`);
+  if (bundle.ledger.length > LIMITS.ledger) throw fail(`More than ${LIMITS.ledger} ledger entries`);
   if (bundleHash(bundle) !== bundle.bundle_hash) throw fail('The bundle hash does not match its content');
 
   const ids = new Set();
@@ -368,7 +374,6 @@ function validate(bundle) {
       if (typeof type !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(type) || DROPPED_RELATIONS.has(type)) throw fail(`"${type}" is not a usable entry relation`);
     }
   }
-  if (bundle.media.length > LIMITS.media) throw fail(`More than ${LIMITS.media} media rows`);
   for (const e of bundle.history) if (!e || !ids.has(e.artifact_id)) throw fail('An event belongs to no artifact in the bundle');
   checkHistory(bundle, ids);
   for (const m of bundle.media) if (!ids.has(m.artifact_id)) throw fail('Media belongs to no artifact in the bundle');

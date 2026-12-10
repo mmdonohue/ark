@@ -5,6 +5,12 @@ const { toSlug }       = require('../domain/slug');
 const { pickDisplayableImage, imageSrcFor, isDisplayableImage } = require('../domain/mediaDisplay');
 const { assertOwnerOrAdmin } = require('./_authz');
 
+// Artifact.getOrCreateEphemera / getOrCreateArchive find a store's singleton
+// Arks by these slugs, so no other Ark may have them: one named "Archive"
+// (made, imported, or proposed from a folder) would be taken for the store's
+// Archive if that didn't exist yet.
+const RESERVED_SLUGS = new Set(['ephemera', 'archive']);
+
 async function resolveSlug(storeId, base) {
   const { data: existing } = await Artifact.db
     .from('artifacts')
@@ -12,8 +18,7 @@ async function resolveSlug(storeId, base) {
     .eq('store_id', storeId)
     .like('slug', `${base}%`);
 
-  if (!existing?.length) return base;
-  const taken = new Set(existing.map(r => r.slug));
+  const taken = new Set([...(existing || []).map(r => r.slug), ...RESERVED_SLUGS]);
   if (!taken.has(base)) return base;
   let i = 2;
   while (taken.has(`${base}-${i}`)) i++;
