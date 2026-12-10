@@ -1173,7 +1173,7 @@ async function main() {
     } else if (command === 'import') {
       const r = result.data;
       if (r.already_imported) realLog(`Already imported as ${r.ark_id}.`);
-      else realLog(`Imported ${r.imported.artifacts} artifacts as Ark ${r.ark_id} (private).`);
+      else realLog(`Imported ${r.imported.artifacts} artifact${r.imported.artifacts === 1 ? '' : 's'} as Ark ${r.ark_id} (private).`);
       for (const n of r.notes || []) console.error(n);
     } else if (command === 'ledger') {
       printTable(realLog, result.data.ledger, ['id', 'action', 'status', 'resolution', 'opened_at']);
