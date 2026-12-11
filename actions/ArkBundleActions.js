@@ -109,6 +109,7 @@ const WRITE_VERBS = new Set([
   'create', 'update', 'archive', 'add_media', 'remove_media', 'relate', 'unrelate',
   'add_artifact', 'remove_artifact', 'move_artifact', 'reorder_artifacts', 'set_member_visibility', 'import',
 ]);
+const WRITE_ACTIONS = ['ark', 'artifact'].flatMap(d => [...WRITE_VERBS].map(v => `${d}.${v}`));
 const DATA_URL_CAP = 1_000_000;
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
@@ -285,16 +286,17 @@ async function exportArk(ctx, payload, packet) {
     });
 
   const ledgerRows = new Map();
-  // The keys ark and artifact actions name their subject by.
+  // Filtered on action first: a live ledger is mostly reads, and action is
+  // indexed where the payload isn't, so this never scans every request ever
+  // made. The keys ark and artifact actions name their subject by.
   for (const key of ['ark_id', 'artifact_id', 'source_id']) {
     let q = Artifact.db.from('artifact_ledger').select('id, action, status, opened_at, closed_at')
+      .in('action', WRITE_ACTIONS)
       .in(`canonical_payload->>${key}`, ids);
     if (ctx.store_id) q = q.eq('store_id', ctx.store_id);
-    const { data } = await q;
-    for (const l of data || []) {
-      const [domain, verb] = String(l.action || '').split('.');
-      if ((domain === 'ark' || domain === 'artifact') && WRITE_VERBS.has(verb)) ledgerRows.set(l.id, l);
-    }
+    const { data, error } = await q;
+    if (error) throw Object.assign(new Error(`Ledger summary failed: ${error.message}`), { code: 'LEDGER_READ_FAILED' });
+    for (const l of data || []) ledgerRows.set(l.id, l);
   }
   const ledger = [...ledgerRows.values()]
     .map(l => ({ id: l.id, action: l.action, status: l.status ?? null, opened_at: l.opened_at ?? null, closed_at: l.closed_at ?? null }))
