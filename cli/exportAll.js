@@ -51,6 +51,7 @@ async function exportAll({ dispatch, ctx, out = null, includePrivate = false, dr
   // Arks, but exporting someone else's would republish their work. A local
   // vessel's owner (no user id) owns the vessel.
   if (ctx.user_id != null) {
+    log(`Checking which of ${arks.length} Ark${arks.length === 1 ? '' : 's'} are yours…`);
     const mine = [];
     for (const a of arks) {
       const { data: got } = await dispatch({ action: 'artifact.get', payload: { artifact_id: a.id } }, ctx);
@@ -63,8 +64,11 @@ async function exportAll({ dispatch, ctx, out = null, includePrivate = false, dr
   const scope = includePrivate ? 'owner' : 'public';
   const rows = [];
   const errors = [];
-  for (const ark of arks) {
+  log(`${arks.length} ${includePrivate ? '' : 'public '}Ark${arks.length === 1 ? '' : 's'} to export`);
+  for (const [n, ark] of arks.entries()) {
     const publicOnly = !includePrivate;
+    const started = Date.now();
+    log(`[${n + 1}/${arks.length}] ${ark.title}…`);
     try {
       const { data: { bundle } } = await dispatch({ action: 'ark.export', payload: { ark_id: ark.id, public_only: publicOnly } }, ctx);
       if (publicOnly) assertPublic(bundle);
@@ -78,7 +82,7 @@ async function exportAll({ dispatch, ctx, out = null, includePrivate = false, dr
         fs.writeFileSync(path.join(out, row.file), JSON.stringify(bundle, null, 2));
       }
       rows.push(row);
-      log(`${row.artifacts.toString().padStart(5)}  ${ark.title}`);
+      log(`        ${row.artifacts} artifact${row.artifacts === 1 ? '' : 's'}, ${(row.bytes / 1e6).toFixed(1)} MB, ${((Date.now() - started) / 1000).toFixed(1)}s`);
     } catch (err) {
       errors.push({ ark_id: ark.id, title: ark.title, code: err.code || 'EXPORT_FAILED', message: err.message });
       log(`  !!  ${ark.title}: ${err.message}`);
