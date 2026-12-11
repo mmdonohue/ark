@@ -19,6 +19,7 @@ const fileFor = ark => `${(ark.slug || 'ark').replace(/[^a-z0-9-]/gi, '-').slice
 function assertPublic(bundle) {
   const leaked = bundle.artifacts.filter(a => a.context?.visibility !== 'public');
   if (bundle.history.some(e => Object.keys(e.payload || {}).length)) leaked.push('history payloads');
+  if (bundle.ledger.length) leaked.push('ledger summaries');
   if (leaked.length) {
     throw Object.assign(new Error(`public export of ${bundle.source.ark_id} holds ${leaked.length} non-public artifact(s)`), { code: 'PUBLIC_EXPORT_LEAK' });
   }
