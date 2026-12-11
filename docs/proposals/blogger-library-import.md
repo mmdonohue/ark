@@ -41,7 +41,26 @@ With `root` omitted, category Arks sit directly under the selected destination A
 
 Explicit routing takes precedence over agent suggestions. An import where rules cover every item can prepare its preview without a model call. MemTown can forward the workspace settings into the ARK pipeline when its configuration layer lands.
 
+## Category Arks can be saved views
+
+A category can be a collection with explicit membership or a saved view with a filter. A view has its own name and position in the Ark tree. The matching artifacts retain their original identity, and a single post can appear in both Journal and Music. Matching additions and edits are reflected when the view runs again.
+
+Blogger is one source for these views. A Shopping view can use the same mechanism to match artifacts marked for shopping within its configured scope. Default the scope to the selected destination and enforce artifact visibility for the current viewer when evaluating results. Applying an import can create a configured view once and reuse it on retry. The proposal preview shows the filter and its initial matches.
+
+```yaml
+# Illustrative entries under import.views
+views:
+  Music:
+    match: { category: Music }
+  Shopping:
+    match: { tag: shopping }
+```
+
+Reuse a general ARK saved-view capability if available. If it needs its own implementation, track that as a dependency for the view portion while the Blogger parser and collection import proceed independently.
+
 ## Acceptance criteria
+
+- A saved view shows the same artifact ID as other views or collections, updates when an artifact starts or stops matching, and excludes artifacts the viewer cannot access.
 
 - Fixtures for Takeout Atom and legacy XML preserve chronology, labels, draft state, original IDs and music placement. Malformed and oversized input fail safely.
 - With a fixture model, explicit rules win and unknown refs, invalid categories, and ambiguous audio matches are handled deterministically.
