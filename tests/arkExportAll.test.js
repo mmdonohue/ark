@@ -136,3 +136,41 @@ test('export --all: a public bundle that carries payloads or a private artifact 
     assert.deepEqual(fs.readdirSync(out), ['index.json'], `${name}: no bundle written`);
   }
 });
+
+test("ark.export: a ledger read that fails fails the export; export --all records it and writes nothing for that Ark", async () => {
+  const adapter = require('../core/bootstrap').getManifest().get('db');
+  const real = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(adapter), 'raw').get;
+  // What a statement timeout looks like from PostgREST: no data, an error.
+  const failing = { select() { return this; }, in() { return this; }, eq() { return this; },
+    then(resolve) { resolve({ data: null, error: { message: 'canceling statement due to statement timeout' } }); } };
+  Object.defineProperty(adapter, 'raw', { configurable: true, get() {
+    const raw = real.call(adapter);
+    return { from: table => (table === 'artifact_ledger' ? failing : raw.from(table)) };
+  } });
+  try {
+    await assert.rejects(run('ark.export', { ark_id: ids.gallery, public_only: true }), { code: 'LEDGER_READ_FAILED' });
+    const out = path.join(TMP, 'out-ledger-fail');
+    const index = await exportAll({ dispatch, ctx: ADMIN, out });
+    assert.ok(index.errors.length >= 1);
+    assert.equal(index.arks.length, 0, 'no Ark exported without its ledger summary');
+    for (const e of index.errors) {
+      assert.equal(e.code, 'LEDGER_READ_FAILED');
+      assert.match(e.message, /statement timeout/);
+    }
+    assert.deepEqual(fs.readdirSync(out), ['index.json'], 'no bundle without its ledger summary');
+  } finally { delete adapter.raw; }
+});
+
+test('export --all: progress shows the count, the ownership pass, and each Ark as it starts and ends', async () => {
+  const lines = [];
+  await exportAll({ dispatch, ctx: ADMIN, dryRun: true, log: l => lines.push(l) });
+  assert.match(lines[0], /^Checking which of \d+ Arks? are yours…$/);
+  const n = Number(/^(\d+) public Arks? to export$/.exec(lines[1])[1]);
+  assert.ok(n >= 1);
+  assert.equal(lines.length, 2 + 2 * n, 'a start and an end line per Ark');
+  for (let i = 0; i < n; i++) {
+    assert.match(lines[2 + 2 * i], new RegExp(`^\\[${i + 1}/${n}\\] .+…$`));
+    assert.match(lines[3 + 2 * i], /^\s+\d+ artifacts?, \d+\.\d MB, \d+\.\ds$/);
+  }
+  assert.ok(lines.some(l => /\] Gallery…$/.test(l)));
+});
