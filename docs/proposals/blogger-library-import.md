@@ -20,6 +20,7 @@ import:
   source: blogger
   file: feed.atom
   profile: blogger-journal
+  root: Blogger # optional parent Ark
   preferred_categories:
     - Journal
     - Music
@@ -32,6 +33,12 @@ import:
     unplaced: Ephemera
 ```
 
+### Optional import root
+
+The workspace can set `root` to a parent Ark name. For the example above, the preview shows `Blogger → Journal` and `Blogger → Music → Mixtapes` for categories and sub-Arks that contain approved entries. The preview identifies the destination and whether it will be created or reused. Resolve the parent in the destination Ark and pin its identity or planned creation to approval, so an unrelated Ark with the same name requires explicit selection.
+
+With `root` omitted, category Arks sit directly under the selected destination Ark. Ephemera continues to use the existing singleton. Here, `import.root` names a destination Ark and is distinct from the Library Agent's filesystem inventory root.
+
 Explicit routing takes precedence over agent suggestions. An import where rules cover every item can prepare its preview without a model call. MemTown can forward the workspace settings into the ARK pipeline when its configuration layer lands.
 
 ## Acceptance criteria
@@ -39,5 +46,6 @@ Explicit routing takes precedence over agent suggestions. An import where rules 
 - Fixtures for Takeout Atom and legacy XML preserve chronology, labels, draft state, original IDs and music placement. Malformed and oversized input fail safely.
 - With a fixture model, explicit rules win and unknown refs, invalid categories, and ambiguous audio matches are handled deterministically.
 - A reviewer can skip a post, remove one music reference, or remove all confirmed unavailable references while keeping the affected journal entries. Unknown availability stays visible.
+- Preview and apply place category Arks under the configured parent, or directly under the selected destination when the parent is omitted. Retry reuses the approved parent and category Arks.
 - Approval binds review choices and input fingerprints. Changing the export, resolved rules or selected audio after preview requires a new approval. Retrying the same import does not create duplicates.
 - Export bytes remain unchanged, artifacts are private, and no publish hooks run.
