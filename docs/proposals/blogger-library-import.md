@@ -56,6 +56,8 @@ views:
     match: { tag: shopping }
 ```
 
+Nearby is another saved view. Its rule matches artifacts within a configured radius of a viewer-selected location. When the viewer changes the center or radius, the view returns the new matches. Use only artifact locations already visible to that viewer. Views can combine rules, for example Shopping within 10 miles.
+
 Reuse a general ARK saved-view capability if available. If it needs its own implementation, track that as a dependency for the view portion while the Blogger parser and collection import proceed independently.
 
 ## Acceptance criteria
