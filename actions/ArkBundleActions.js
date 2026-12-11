@@ -285,11 +285,14 @@ async function exportArk(ctx, payload, packet) {
       };
     });
 
+  // The ledger is the owner's record of operations, not the Ark's content, so
+  // a public export carries none of it (and never reads the table, which on
+  // a live instance holds every request ever made).
   const ledgerRows = new Map();
   // Filtered on action first: a live ledger is mostly reads, and action is
-  // indexed where the payload isn't, so this never scans every request ever
-  // made. The keys ark and artifact actions name their subject by.
-  for (const key of ['ark_id', 'artifact_id', 'source_id']) {
+  // indexed where the payload isn't. The keys ark and artifact actions name
+  // their subject by.
+  for (const key of public_only ? [] : ['ark_id', 'artifact_id', 'source_id']) {
     let q = Artifact.db.from('artifact_ledger').select('id, action, status, opened_at, closed_at')
       .in('action', WRITE_ACTIONS)
       .in(`canonical_payload->>${key}`, ids);

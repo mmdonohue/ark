@@ -128,6 +128,7 @@ test('export --all: a public bundle that carries payloads or a private artifact 
   const out = path.join(TMP, 'out-guard');
   for (const [name, bad] of [
     ['payloads', { ...real, history: [{ ...real.history[0], payload: { values: { body: 'a draft' } } }] }],
+    ['ledger summaries', { ...real, ledger: [{ id: 'l1', action: 'artifact.update', status: 'closed', opened_at: null, closed_at: null }] }],
     ['private artifact', { ...real, artifacts: [...real.artifacts, { ...real.artifacts[0], id: 'x', context: { visibility: 'private' } }] }],
   ]) {
     const fake = async (packet, ctx) => (packet.action === 'ark.export' ? { data: { bundle: bad } } : dispatch(packet, ctx));
@@ -137,7 +138,7 @@ test('export --all: a public bundle that carries payloads or a private artifact 
   }
 });
 
-test("ark.export: a ledger read that fails fails the export; export --all records it and writes nothing for that Ark", async () => {
+test("a failed ledger read fails an owner export; a public export never reads the ledger", async () => {
   const adapter = require('../core/bootstrap').getManifest().get('db');
   const real = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(adapter), 'raw').get;
   // What a statement timeout looks like from PostgREST: no data, an error.
@@ -148,9 +149,14 @@ test("ark.export: a ledger read that fails fails the export; export --all record
     return { from: table => (table === 'artifact_ledger' ? failing : raw.from(table)) };
   } });
   try {
-    await assert.rejects(run('ark.export', { ark_id: ids.gallery, public_only: true }), { code: 'LEDGER_READ_FAILED' });
+    await assert.rejects(run('ark.export', { ark_id: ids.gallery }), { code: 'LEDGER_READ_FAILED' });
+    const pub = (await run('ark.export', { ark_id: ids.gallery, public_only: true })).data.bundle;
+    assert.deepEqual(pub.ledger, [], 'public: exported with the ledger unreadable, so it was never read');
+    const publicIndex = await exportAll({ dispatch, ctx: ADMIN, dryRun: true });
+    assert.equal(publicIndex.errors.length, 0);
+
     const out = path.join(TMP, 'out-ledger-fail');
-    const index = await exportAll({ dispatch, ctx: ADMIN, out });
+    const index = await exportAll({ dispatch, ctx: ADMIN, out, includePrivate: true });
     assert.ok(index.errors.length >= 1);
     assert.equal(index.arks.length, 0, 'no Ark exported without its ledger summary');
     for (const e of index.errors) {

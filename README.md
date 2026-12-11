@@ -174,7 +174,8 @@ anything outside the bundle are replaced with `[outside]` and counted in
 public, and so must each member, and a child is included only through a
 public member. Its history keeps when each change happened but not what it
 said, so an item edited while private and made public later doesn't carry its
-drafts. The bundle's `scope` (`public` or `owner`) is covered by its
+drafts, and it carries no ledger summary: the ledger is the owner's record of
+operations, and a public export never reads it. The bundle's `scope` (`public` or `owner`) is covered by its
 hash.
 
 `ark export --all --out <dir>` writes one bundle per public Ark (exported
