@@ -88,3 +88,12 @@ test('an external package consumer runs a governed host action', (t) => {
     timeout: 15_000,
   }));
 });
+
+test('an external consumer hashes a bundle with the same rules ark.import checks', () => {
+  const { bundle } = require('..');
+  const { _internals: B } = require('../actions/ArkBundleActions');
+  assert.equal(bundle.FORMAT, 'ark-bundle/1');
+  for (const k of ['canonical', 'contentHash', 'bundleHash']) assert.equal(bundle[k], B[k], k);
+  assert.equal(bundle.canonical({ b: 1, a: [2, { d: 3, c: 4 }] }), bundle.canonical({ a: [2, { c: 4, d: 3 }], b: 1 }), 'key order does not matter');
+  assert.throws(() => { bundle.bundleHash = null; }, TypeError, 'frozen');
+});
