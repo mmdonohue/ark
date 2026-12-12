@@ -38,10 +38,12 @@ test('a list still goes through the caller visibility rules', async () => {
 });
 
 test('a list is 1 to 200 plain values', async () => {
-  for (const group of [[], Array.from({ length: 201 }, (_, i) => `g${i}`), [{ x: 1 }], [null]]) {
+  // From review on #109: postgrest-js doesn't escape " or \ in a listed value.
+  for (const group of [[], Array.from({ length: 201 }, (_, i) => `g${i}`), [{ x: 1 }], [null], ['a"b'], ['a\\b'], ['ok', '"),or(x.eq.1']]) {
     await assert.rejects(run('artifact.search', { context: { group } }), { status: 400 }, JSON.stringify(group).slice(0, 40));
   }
   assert.equal((await run('artifact.search', { context: { group: Array.from({ length: 200 }, (_, i) => `g${i}`) } })).ok, true);
+  assert.equal((await run('artifact.search', { context: { group: ['a,b', 'c(d)', 'b'] } })).ok, true, 'commas and parentheses are quoted, so they stay allowed');
 });
 
 test('one search returns up to 500 rows', async () => {
