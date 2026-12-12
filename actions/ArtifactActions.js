@@ -328,8 +328,10 @@ async function search(ctx, payload, packet) {
   const filters = Object.entries(context || {}).map(([k, v]) => {
     if (!SEARCH_KEY.test(k)) throw Object.assign(new Error(`Invalid context key: ${k}`), { status: 400 });
     if (!Array.isArray(v)) return [`context->>${k}`, 'eq', String(v)];
-    if (!v.length || v.length > SEARCH_IN_MAX || v.some(x => x == null || typeof x === 'object')) {
-      throw Object.assign(new Error(`context.${k}: a list is 1 to ${SEARCH_IN_MAX} plain values`), { status: 400 });
+    // postgrest-js quotes a listed value holding , or ( ) but doesn't escape
+    // " or \ inside it, so those would break the in.(...) list.
+    if (!v.length || v.length > SEARCH_IN_MAX || v.some(x => x == null || typeof x === 'object' || /["\\]/.test(String(x)))) {
+      throw Object.assign(new Error(`context.${k}: a list is 1 to ${SEARCH_IN_MAX} plain values, without " or \\`), { status: 400 });
     }
     return [`context->>${k}`, 'in', [...new Set(v.map(String))]];
   });
