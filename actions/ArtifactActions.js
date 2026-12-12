@@ -303,6 +303,10 @@ async function list(ctx, payload, packet) {
 // title/summary/body. context is exact matches on top-level context keys,
 // e.g. { state: 'proposed' } for open tasks. Same visibility rules as list.
 const SEARCH_KEY = /^[a-z_][a-z0-9_]{0,63}$/i;
+// A list of values for one context key (kept well under URL length limits
+// for 36-character ids), and the most rows one search returns.
+const SEARCH_IN_MAX = 200;
+const SEARCH_MAX_LIMIT = 500;
 async function search(ctx, payload, packet) {
   const { q = '', artifact_type, status, tag_keys, context = {}, limit = 25, ark_id, with_body = false } = payload;
 
@@ -319,9 +323,15 @@ async function search(ctx, payload, packet) {
     ids = (rels || []).map(r => r.target_artifact_id);
   }
 
+  // A context value matches exactly; a list matches any of its values, so a
+  // caller reads the rows for many keys in one query instead of one each.
   const filters = Object.entries(context || {}).map(([k, v]) => {
     if (!SEARCH_KEY.test(k)) throw Object.assign(new Error(`Invalid context key: ${k}`), { status: 400 });
-    return [`context->>${k}`, 'eq', String(v)];
+    if (!Array.isArray(v)) return [`context->>${k}`, 'eq', String(v)];
+    if (!v.length || v.length > SEARCH_IN_MAX || v.some(x => x == null || typeof x === 'object')) {
+      throw Object.assign(new Error(`context.${k}: a list is 1 to ${SEARCH_IN_MAX} plain values`), { status: 400 });
+    }
+    return [`context->>${k}`, 'in', [...new Set(v.map(String))]];
   });
   // PostgREST's or() grammar uses , ( ) and . is fine inside a value; strip
   // the rest so a query can't inject filter syntax.
@@ -332,7 +342,7 @@ async function search(ctx, payload, packet) {
   // artifact.get per row).
   const artifacts = await Artifact.query({
     artifact_type, status, tag_keys, filters, words, ids,
-    limit: Math.min(Math.max(Number(limit) || 25, 1), 100),
+    limit: Math.min(Math.max(Number(limit) || 25, 1), SEARCH_MAX_LIMIT),
     ...(with_body === true ? { select: `${Artifact.LIST_COLUMNS}, body, published_at` } : {}),
   }, ctx);
 

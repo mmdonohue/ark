@@ -7,7 +7,7 @@
     "ark": "cli/ark.js"
   },
   "scripts": {
-    "test": "node --test tests/unit.test.js tests/harness.test.js tests/governed-paths.test.js tests/projects.test.js tests/gateway.test.js tests/tasks.test.js tests/events.test.js tests/cycle.test.js tests/repositories.test.js tests/usage.test.js tests/history.test.js tests/workflows.test.js tests/workflow-runs.test.js tests/runtime.test.js tests/approvals.test.js tests/schedule.test.js tests/lamb.test.js tests/workspaces.test.js tests/sandbox.test.js tests/outage.test.js tests/github.test.js tests/pr.test.js tests/postcardJournal.test.js tests/release-build.test.js tests/requireCase.test.js tests/external-consumer.test.js tests/arkVisibility.test.js tests/arkBundle.test.js tests/arkExportAll.test.js"
+    "test": "node --test tests/unit.test.js tests/harness.test.js tests/governed-paths.test.js tests/projects.test.js tests/gateway.test.js tests/tasks.test.js tests/events.test.js tests/cycle.test.js tests/repositories.test.js tests/usage.test.js tests/history.test.js tests/workflows.test.js tests/workflow-runs.test.js tests/runtime.test.js tests/approvals.test.js tests/schedule.test.js tests/lamb.test.js tests/workspaces.test.js tests/sandbox.test.js tests/outage.test.js tests/github.test.js tests/pr.test.js tests/postcardJournal.test.js tests/release-build.test.js tests/requireCase.test.js tests/external-consumer.test.js tests/arkVisibility.test.js tests/arkBundle.test.js tests/arkExportAll.test.js tests/search.test.js"
   },
   "engines": {
     "node": ">=18"
