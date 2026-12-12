@@ -255,7 +255,8 @@ class Artifact extends Packet {
       ];
       q = terms.length === 1 ? q.eq('context->>visibility', 'public') : q.or(terms.join(','));
     }
-    for (const [col, op, val] of filters) q = q.filter(col, op, val);
+    // 'in' takes a list (any of); every other operator one value.
+    for (const [col, op, val] of filters) q = op === 'in' ? q.in(col, val) : q.filter(col, op, val);
     // Each word must appear in title, summary or body (AND across words).
     // Callers pass words already stripped of PostgREST syntax — see
     // ArtifactActions.search.
