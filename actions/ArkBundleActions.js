@@ -49,7 +49,8 @@ const AUTHORITY_METADATA = [
 ];
 // Media metadata is read for file paths (sync.push uploads what
 // archived_path names), so only the display role is kept.
-const MEDIA_ROLES = new Set(['archival_master']);
+// Both roles media.persist_pairing writes.
+const MEDIA_ROLES = new Set(['archival_master', 'working_representation']);
 // Limits on what an import stores as history. Hashes don't bound size.
 const LIMITS = { events: 20_000, event_bytes: 256 * 1024, history_bytes: 20 * 1024 * 1024, ledger: 50_000, media: 50_000, data_url_chars: 1_400_000, artifacts: 10_000, relations: 50_000, data_url_total_chars: 100_000_000 };
 const ACTOR_LABEL = /^actor-\d{1,6}$/;
@@ -158,6 +159,16 @@ function bundleHash(b) {
 
 // Replaces every id in `value` that isn't in `allowed`, so nothing outside
 // the bundle is named in it. Counts what it replaced.
+// A media row's metadata is the uploader's bookkeeping: where the file came
+// from on their disk or camera card, the original's archive path. A public
+// export keeps only how the file is shown (representation_role); an owner
+// export keeps it all, minus outside ids.
+function mediaMetadata(metadata, publicOnly, allowed, refs) {
+  const m = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
+  if (!publicOnly) return scrub(m, allowed, refs);
+  return MEDIA_ROLES.has(m.representation_role) ? { representation_role: m.representation_role } : {};
+}
+
 function scrub(value, allowed, counter) {
   if (typeof value === 'string') {
     return value.replace(UUID_RE, m => {
@@ -310,7 +321,7 @@ async function exportArk(ctx, payload, packet) {
     .filter(m => (m.status || 'active') === 'active')
     .map(m => {
       const out = { artifact_id: m.artifact_id };
-      for (const f of MEDIA_FIELDS) out[f] = f === 'metadata' ? scrub(m.metadata || {}, allowed, refs) : (m[f] ?? null);
+      for (const f of MEDIA_FIELDS) out[f] = f === 'metadata' ? mediaMetadata(m.metadata, public_only, allowed, refs) : (m[f] ?? null);
       if (m.data_url && m.data_url.length <= DATA_URL_CAP) out.data_url = m.data_url;
       else if (m.data_url) { out.data_url_omitted = true; omitted.data_urls++; }
       return out;

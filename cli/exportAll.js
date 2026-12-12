@@ -20,8 +20,9 @@ function assertPublic(bundle) {
   const leaked = bundle.artifacts.filter(a => a.context?.visibility !== 'public');
   if (bundle.history.some(e => Object.keys(e.payload || {}).length)) leaked.push('history payloads');
   if (bundle.ledger.length) leaked.push('ledger summaries');
+  if (bundle.media.some(m => Object.keys(m.metadata || {}).some(k => k !== 'representation_role'))) leaked.push('media metadata');
   if (leaked.length) {
-    throw Object.assign(new Error(`public export of ${bundle.source.ark_id} holds ${leaked.length} non-public artifact(s)`), { code: 'PUBLIC_EXPORT_LEAK' });
+    throw Object.assign(new Error(`public export of ${bundle.source.ark_id} holds ${leaked.length} thing(s) a visitor couldn't see`), { code: 'PUBLIC_EXPORT_LEAK' });
   }
 }
 

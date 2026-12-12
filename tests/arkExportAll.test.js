@@ -57,6 +57,38 @@ test('ark.export public_only: only what a visitor could see, and nothing named f
   await assert.rejects(run('ark.export', { ark_id: ids.drafts, public_only: true }), { status: 409, code: 'ARK_NOT_PUBLIC' });
 });
 
+// From the production leak check: camera-card paths rode along in media
+// metadata (local_source_path: /Volumes/LUMIX/DCIM/...).
+test('ark.export public_only: media keeps its display role and nothing else from its metadata', async () => {
+  const ark = (await run('ark.create', { title: 'Birds', visibility: 'public' })).data.ark.id;
+  const photo = (await run('artifact.create', { artifact_type: 'photo', title: 'Heron', visibility: 'public', skip_default_placement: true })).data.artifact.id;
+  await run('ark.add_artifact', { ark_id: ark, artifact_id: photo });
+  const Artifact = require('../domain/Artifact');
+  await Artifact.db.from('artifact_media').insert([
+    { artifact_id: photo, media_type: 'image', url: 'https://cdn.example/heron.jpg', status: 'active', sort_order: 0,
+      metadata: { local_source_path: '/Volumes/LUMIX/DCIM/103_PANA/P1030163.JPG', archived_path: '/Volumes/ARCHIVE/heron.tif', representation_role: 'working_representation', camera: 'DC-G9' } },
+    { artifact_id: photo, media_type: 'image', url: 'https://cdn.example/heron-2.jpg', status: 'active', sort_order: 1,
+      metadata: { local_source_path: '/Users/me/Pictures/heron-2.jpg', representation_role: 'made_up' } },
+  ]);
+
+  const pub = (await run('ark.export', { ark_id: ark, public_only: true })).data.bundle;
+  assert.deepEqual(pub.media.map(m => m.metadata), [{ representation_role: 'working_representation' }, {}]);
+  assert.ok(!JSON.stringify(pub).includes('/Volumes') && !JSON.stringify(pub).includes('/Users/'), 'no file path anywhere in a public bundle');
+  assert.equal(B.bundleHash(pub), pub.bundle_hash);
+
+  const owner = (await run('ark.export', { ark_id: ark })).data.bundle;
+  assert.equal(owner.media[0].metadata.local_source_path, '/Volumes/LUMIX/DCIM/103_PANA/P1030163.JPG', "the owner's own export keeps it");
+
+  const out = path.join(TMP, 'out-media-guard');
+  const leaky = { ...pub, media: [{ ...pub.media[0], metadata: { local_source_path: '/Volumes/LUMIX/x.JPG' } }] };
+  const fake = async (packet, ctx) => (packet.action === 'ark.export' ? { data: { bundle: leaky } } : dispatch(packet, ctx));
+  const index = await exportAll({ dispatch: fake, ctx: ADMIN, out });
+  assert.ok(index.errors.length && index.errors.every(e => e.code === 'PUBLIC_EXPORT_LEAK'), 'export --all refuses a public bundle carrying media metadata');
+  assert.deepEqual(fs.readdirSync(out), ['index.json']);
+  // Out of the fixture the export --all tests count.
+  await run('ark.archive', { ark_id: ark });
+});
+
 test("a bundle's scope is covered by its hash", async () => {
   const { bundle } = (await run('ark.export', { ark_id: ids.gallery, public_only: true })).data;
   assert.equal(B.bundleHash(bundle), bundle.bundle_hash);
