@@ -10,6 +10,17 @@
 const { bootstrap, getManifest } = require('./core/bootstrap');
 const { dispatch, ACTION_REGISTRY, PCER_REGISTRY, _shapeEgress, _assertCapability } = require('./core/dispatch');
 const ChainExecutor = require('./core/ChainExecutor');
+const { _internals: bundleInternals } = require('./actions/ArkBundleActions');
+
+// The ark-bundle/1 hashing rules, for a consumer that builds or checks
+// bundles itself (MemTown serves collections as bundles): one definition,
+// so a bundle made outside ARK verifies on ark.import unchanged.
+const bundle = Object.freeze({
+  FORMAT: bundleInternals.FORMAT,
+  canonical: bundleInternals.canonical,
+  contentHash: bundleInternals.contentHash,
+  bundleHash: bundleInternals.bundleHash,
+});
 
 module.exports = {
   bootstrap,
@@ -20,4 +31,5 @@ module.exports = {
   _shapeEgress,
   _assertCapability,
   ChainExecutor,
+  bundle,
 };
