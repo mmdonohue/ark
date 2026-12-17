@@ -86,6 +86,7 @@ part of ARK it touches (`ark`, `library`, `lamb`, `harness`, `mcp`,
 | `docs`, `test`, `ci` | `add`, `update`, `fix` | `test(add): [lamb] one store cannot quiet another` |
 | `refactor`, `chore` | none | `refactor: [ark] one path for export hashing` |
 | `ask`, `audit`, `proposal`, `plan` | none | `proposal: [harness] Orca as an execution backend` |
+| `goal` | none | `goal: [ui] First usable workspace` |
 
 - `feature(add)` is a new capability, `feature(update)` an intended change to
   one, `feature(fix)` restores what one is supposed to do. `refactor` changes
@@ -98,6 +99,7 @@ part of ARK it touches (`ark`, `library`, `lamb`, `harness`, `mcp`,
 - Leave titles of PRs opened before this convention as they are.
 
 From question to code:
+- `goal` tracks a measurable outcome across PRs. Record the owner, target dates, milestones, dependencies, and acceptance checks. Link the plans and implementation PRs as they land. Close the goal when its acceptance checks pass.
 - `ask` when a decision is needed, `audit` when the facts are, `proposal`
   for the intended behavior and scope, `plan` to break an agreed direction
   into ordered PRs (goal, dependencies, PR-sized slices, acceptance checks).
