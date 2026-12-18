@@ -1,5 +1,8 @@
 # ARK
 
+> **Frozen snapshot.** This repository shows ARK as of December 2026 and is no
+> longer updated. Development continues in a private repository.
+
 > ARK is a memory operating system in which immutable intent is resolved
 > through contracts into governed execution, producing durable artifacts,
 > provenance, and memory.
