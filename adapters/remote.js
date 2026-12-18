@@ -35,7 +35,8 @@ class RemoteAdapter {
       throw Object.assign(new Error('No remote configured: set SUPABASE_URL and SUPABASE_KEY, or provide remote.client in ark.host.js'), { code: 'REMOTE_NOT_CONFIGURED' });
     }
     const { createClient } = require('@supabase/supabase-js');
-    return createClient(url, key);
+    // Same schema as the host's client, so a test-schema backend never reads or writes public.
+    return createClient(url, key, { db: { schema: process.env.SUPABASE_DB_SCHEMA || 'public' } });
   }
 }
 

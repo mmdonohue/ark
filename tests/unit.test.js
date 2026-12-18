@@ -1533,6 +1533,23 @@ test('RemoteAdapter: no client and no SUPABASE_* env is REMOTE_NOT_CONFIGURED', 
   }
 });
 
+test('RemoteAdapter: a client built from env uses SUPABASE_DB_SCHEMA, public by default', () => {
+  const names = ['SUPABASE_URL', 'SUPABASE_KEY', 'SUPABASE_DB_SCHEMA'];
+  const saved = Object.fromEntries(names.map(k => [k, process.env[k]]));
+  process.env.SUPABASE_URL = 'http://localhost:54321';
+  process.env.SUPABASE_KEY = 'test-key';
+  try {
+    delete process.env.SUPABASE_DB_SCHEMA;
+    assert.equal(new RemoteAdapter({}).client.rest.schemaName, 'public');
+    process.env.SUPABASE_DB_SCHEMA = 'test';
+    assert.equal(new RemoteAdapter({}).client.rest.schemaName, 'test');
+  } finally {
+    for (const k of names) {
+      if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+    }
+  }
+});
+
 test('AuthAdapter sessions: null without a host hook; delegated to it when present', async () => {
   const bare = new AuthAdapter({});
   assert.equal(await bare.mintSession({ user_id: 1 }), null);
